@@ -1,14 +1,7 @@
-# HA Home Hub
+# LANovo Hub preview
 
-A standalone touch dashboard for Home Assistant. Edit `hub.html` to customize the display, then rebuild the container.
+This branch is intended for a separate Arcane preview project. Point Git Sync at this branch and select `compose.yaml` with Sync Files enabled. Use Build & Deploy after setting the project environment.
 
-## Deploy with Arcane
+Set `HA_URL`, `HA_ACCESS_TOKEN`, and `HUB_LAN_NETWORKS` in Arcane. Keep credentials out of Git. The preview defaults to port 8021. Set `HUB_PORT` or `HUB_BIND_ADDRESS` if needed for a separate LAN deployment.
 
-1. Add this repository as a Git source and create a Git Sync project on `main`.
-2. Select `compose.yaml` and enable **Sync Files** so Arcane includes the Dockerfile and dashboard.
-3. Open the project and choose **Build & Deploy**. Set `HUB_PORT` in the project environment if port 8080 is in use.
-4. Open `http://<arcane-host>:8080/` on the display. Enter the Home Assistant address reachable by that display and a Home Assistant long-lived access token. Use `/#setup` to revisit these settings.
-
-The display browser connects directly to Home Assistant over WebSocket and stores its settings and token locally. Keep the stack on a trusted network. If you serve the hub over HTTPS, use an HTTPS Home Assistant address too so the browser can connect over WSS. Keep tokens out of the repository and Compose environment.
-
-For local Docker use, run `docker compose up --build -d`.
+Optional environment settings include `HUB_CAMERA_ENTITIES`, `HUB_CALENDAR_ENTITIES`, and `HUB_MUSIC_ASSISTANT_URL`. Keep the service on the LAN.

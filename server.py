@@ -1,15 +1,100 @@
 import asyncio
+import hmac
 import ipaddress
+import json
+import re
 import os
+import ssl
+import time
+from datetime import datetime, timedelta
 from pathlib import Path
 
-from aiohttp import ClientSession, ClientTimeout, WSMsgType, web
+from aiohttp import ClientError, ClientSession, ClientTimeout, WSMsgType, web
 
 HOST = os.environ.get("HA_URL", "").rstrip("/")
 TOKEN = os.environ.get("HA_ACCESS_TOKEN", "")
+SECURITY_PIN = os.environ.get("HUB_SECURITY_PIN", "")
+SECURITY_ENTITY = os.environ.get("HUB_SECURITY_ENTITY", "alarm_control_panel.alarmo")
+SECURITY_ACTIONS = frozenset(("arm_home", "arm_away", "arm_night", "arm_vacation", "arm_custom_bypass", "alarm_disarm"))
+SECURITY_ATTEMPTS = []
+CAMERA_ENTITIES = frozenset(
+    value.strip() for value in os.environ.get("HUB_CAMERA_ENTITIES", "").split(",")
+    if re.fullmatch(r"camera\.[a-z0-9_]+", value.strip())
+)
+SLEEP_SOUNDS = ("None", "White", "Pink", "Brown", "Rain", "Ocean", "Brook",
+                "Wind", "Fire", "Crickets", "Fan", "Cabin")
+ALARM_EVENTS = frozenset("esphome.alarm_" + name for name in ("ringing", "snoozed", "stopped"))
+CALENDAR_ENTITIES = frozenset(
+    value.strip() for value in os.environ.get("HUB_CALENDAR_ENTITIES", "").split(",")
+    if re.fullmatch(r"calendar\.[a-z0-9_]+", value.strip())
+)
+INTERCOM_DISCOVERY = """
+{%- set found = namespace(devices=[]) -%}
+{%- set sound_entities = states.select | selectattr('entity_id', 'search', '_white_noise_layer_[12]$') | list -%}
+{%- set wake_buttons = states.button | selectattr('entity_id', 'search', '_assistant_[12]_wake$') | list -%}
+{%- for s in states.sensor if s.entity_id.endswith('_ip_address') and s.state not in ['unknown', 'unavailable'] -%}
+  {%- if device_attr(s.entity_id, 'manufacturer') | lower in ['lanovo', 'echolocal'] and s.entity_id in integration_entities('esphome') -%}
+    {%- set sats = namespace(ids=[]) -%}
+    {%- for entity in device_entities(device_id(s.entity_id)) if entity.startswith('assist_satellite.') and states(entity) not in ['unknown', 'unavailable'] -%}
+      {%- set sats.ids = sats.ids + [entity] -%}
+    {%- endfor -%}
+    {%- set layers = namespace(items=[]) -%}
+    {%- for sound in sound_entities if device_id(sound.entity_id) == device_id(s.entity_id) or device_attr(sound.entity_id, 'via_device_id') == device_id(s.entity_id) -%}
+      {%- set layers.items = layers.items + [[sound.entity_id[-1], sound.entity_id]] -%}
+    {%- endfor -%}
+    {%- set wake = namespace(ids=[]) -%}
+    {%- for button in wake_buttons | sort(attribute='entity_id') if button.state != 'unavailable' and (device_id(button.entity_id) == device_id(s.entity_id) or device_attr(button.entity_id, 'via_device_id') == device_id(s.entity_id)) -%}
+      {%- set wake.ids = wake.ids + [button.entity_id] -%}
+    {%- endfor -%}
+    {%- set found.devices = found.devices + [[s.state, device_attr(s.entity_id, 'name'), sats.ids | first | default(none), layers.items, device_id(s.entity_id), wake.ids | first | default(none)]] -%}
+  {%- endif -%}
+{%- endfor -%}
+{{ found.devices | to_json }}
+"""
+
+def normalized_address(value):
+    address = ipaddress.ip_address(value)
+    if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped:
+        return address.ipv4_mapped
+    return address
+
+def match_intercom_device(remote, devices):
+    if not remote:
+        return None
+    address = normalized_address(remote)
+    matches = set()
+    for reported, name, satellite, layers, device_id, wake in devices:
+        if not isinstance(name, str):
+            continue
+        for item in reported.split(","):
+            try:
+                if normalized_address(item.strip()) == address:
+                    source = re.sub(r"[^a-z0-9]+", "_", name.lower()).strip("_")
+                    if source:
+                        matches.add((source, satellite, tuple(map(tuple, layers)), device_id, wake))
+            except ValueError:
+                continue
+    return next(iter(matches)) if len(matches) == 1 else None
+
+async def discover_intercom_device(session, remote):
+    try:
+        async with session.post(
+            HOST + "/api/template",
+            headers={"Authorization": "Bearer " + TOKEN},
+            json={"template": INTERCOM_DISCOVERY},
+            timeout=ClientTimeout(total=6),
+        ) as response:
+            response.raise_for_status()
+            return match_intercom_device(remote, json.loads(await response.text()))
+    except (ClientError, TimeoutError, ValueError):
+        return None
+
+async def discover_intercom_source(session, remote):
+    device = await discover_intercom_device(session, remote)
+    return device[0] if device else None
 DISPLAY_NETWORKS = [
     ipaddress.ip_network(value.strip(), strict=False)
-    for value in os.environ.get("HUB_DISPLAY_IPS", "").split(",")
+    for value in os.environ.get("HUB_LAN_NETWORKS", "").split(",")
     if value.strip()
 ]
 HTML = Path(__file__).with_name("hub.html")
@@ -26,6 +111,320 @@ async def index(request):
     authorize(request)
     return web.FileResponse(HTML, headers={"Cache-Control": "no-store"})
 
+async def sleep_sounds(request):
+    authorize(request)
+    if request.method == "POST" and request.headers.get("Origin") != f"{request.scheme}://{request.host}":
+        raise web.HTTPForbidden()
+    try:
+        async with ClientSession(timeout=ClientTimeout(total=12)) as session:
+            device = await discover_intercom_device(session, request.remote)
+            entities = dict(device[2]) if device else {}
+            entities = {layer: entity for layer, entity in entities.items()
+                        if layer in ("1", "2") and re.fullmatch(r"select\.[a-z0-9_]+_white_noise_layer_[12]", entity)}
+            if not entities:
+                raise web.HTTPNotFound()
+            headers = {"Authorization": "Bearer " + TOKEN}
+            if request.method == "POST":
+                data = await request.json()
+                layer = data.get("layer") if isinstance(data, dict) else None
+                option = data.get("option") if isinstance(data, dict) else None
+                if not isinstance(layer, str) or layer not in entities or option not in SLEEP_SOUNDS:
+                    raise web.HTTPBadRequest()
+                async with session.post(HOST + "/api/services/select/select_option",
+                                        headers=headers, allow_redirects=False,
+                                        json={"entity_id": entities[layer], "option": option}) as reply:
+                    reply.raise_for_status()
+                return web.Response(status=204)
+            async def read_layer(layer, entity):
+                async with session.get(HOST + "/api/states/" + entity, headers=headers, allow_redirects=False) as reply:
+                    reply.raise_for_status()
+                    result = await reply.json()
+                options = result.get("attributes", {}).get("options", [])
+                return {"layer": layer, "value": result.get("state"),
+                        "options": [option for option in SLEEP_SOUNDS if option in options]}
+            return web.json_response(await asyncio.gather(*(read_layer(layer, entity) for layer, entity in sorted(entities.items()))),
+                                     headers={"Cache-Control": "no-store"})
+    except (ClientError, TimeoutError, ValueError):
+        raise web.HTTPBadGateway() from None
+
+async def calendar_events(request):
+    authorize(request)
+    entity = request.query.get("entity", "")
+    if entity not in CALENDAR_ENTITIES:
+        raise web.HTTPForbidden()
+    try:
+        start = datetime.fromisoformat(request.query.get("start", ""))
+        end = datetime.fromisoformat(request.query.get("end", ""))
+        if start.tzinfo is None or end.tzinfo is None or not timedelta() < end-start <= timedelta(days=43):
+            raise ValueError
+    except ValueError:
+        raise web.HTTPBadRequest() from None
+    try:
+        async with ClientSession(timeout=ClientTimeout(total=12)) as session:
+            async with session.get(
+                HOST + "/api/calendars/" + entity,
+                params={"start": start.isoformat(), "end": end.isoformat()},
+                headers={"Authorization": "Bearer " + TOKEN},
+                allow_redirects=False,
+            ) as response:
+                response.raise_for_status()
+                events = await response.json()
+        return web.json_response(
+            [{key: event.get(key) for key in ("summary", "start", "end")} for event in events[:300]],
+            headers={"Cache-Control": "no-store"},
+        )
+    except (ClientError, TimeoutError, ValueError):
+        raise web.HTTPBadGateway() from None
+
+async def forecast_audio(request):
+    authorize(request)
+    if request.headers.get("Origin") != f"{request.scheme}://{request.host}":
+        raise web.HTTPForbidden()
+    try:
+        data = await request.json()
+    except ValueError:
+        raise web.HTTPBadRequest() from None
+    message = data.get("message") if isinstance(data, dict) else None
+    if not isinstance(message, str) or not 0 < len(message.strip()) <= 1400:
+        raise web.HTTPBadRequest()
+    try:
+        async with ClientSession(timeout=ClientTimeout(total=90)) as session:
+            authorization = {"Authorization": "Bearer " + TOKEN}
+            device = await discover_intercom_device(session, request.remote)
+            async with session.post(
+                HOST + "/api/tts_get_url",
+                headers=authorization,
+                json={"engine_id": "tts.chatterbox_turbo", "message": message, "cache": True},
+                allow_redirects=False,
+            ) as result:
+                result.raise_for_status()
+                path = (await result.json()).get("path", "")
+            if not re.fullmatch(r"/api/tts_proxy/[A-Za-z0-9_.-]+", path):
+                raise web.HTTPBadGateway()
+            if device and isinstance(device[1], str) and re.fullmatch(r"assist_satellite\.[a-z0-9_]+", device[1]):
+                async with session.post(
+                    HOST + "/api/services/assist_satellite/announce",
+                    headers=authorization,
+                    json={"entity_id": device[1], "media_id": HOST + path, "preannounce": False},
+                    allow_redirects=False,
+                ) as announcement:
+                    announcement.raise_for_status()
+                    return web.Response(status=204)
+            async with session.get(HOST + path, allow_redirects=False) as audio:
+                if audio.status != 200 or not audio.content_type.startswith("audio/"):
+                    raise web.HTTPBadGateway()
+                chunks = bytearray()
+                async for chunk in audio.content.iter_chunked(65536):
+                    chunks.extend(chunk)
+                    if len(chunks) > 8 * 1024 * 1024:
+                        raise web.HTTPBadGateway()
+                return web.Response(body=bytes(chunks), content_type=audio.content_type,
+                                    headers={"Cache-Control": "no-store"})
+    except (ClientError, TimeoutError, ValueError):
+        raise web.HTTPBadGateway() from None
+
+READ_REQUESTS = {
+    "get_states", "get_config", "get_services", "alarmo/sensors", "config/area_registry/list",
+    "config/device_registry/list", "config/entity_registry/list",
+}
+SERVICE_FIELDS = {
+    ("light", "turn_on"): {"brightness_pct", "rgb_color", "color_temp_kelvin"},
+    ("light", "turn_off"): set(),
+    ("climate", "set_temperature"): {"temperature", "target_temp_low", "target_temp_high"},
+    ("climate", "set_hvac_mode"): {"hvac_mode"},
+    ("cover", "toggle"): set(),
+    ("lock", "lock"): set(),
+    ("lock", "unlock"): set(),
+    ("homeassistant", "toggle"): set(),
+    ("media_player", "media_pause"): set(),
+    ("media_player", "media_play"): set(),
+    ("media_player", "media_next_track"): set(),
+    ("media_player", "media_previous_track"): set(),
+    ("media_player", "media_play_pause"): set(),
+    ("media_player", "play_media"): {"media_content_id", "media_content_type"},
+    ("scene", "turn_on"): set(),
+    ("script", "turn_on"): set(),
+    ("tts", "speak"): {"message", "media_player_entity_id"},
+    ("assist_satellite", "announce"): {"message"},
+    ("music_assistant", "search"): {"config_entry_id", "name", "limit"},
+    ("music_assistant", "get_library"): {"config_entry_id", "media_type", "order_by", "limit"},
+}
+TOGGLE_DOMAINS = {"light", "switch", "fan", "input_boolean", "binary_sensor"}
+ENTITY_ID = re.compile(r"[a-z0-9_]+\.[a-z0-9_]+")
+
+def valid_targets(value, domains):
+    targets = value if isinstance(value, list) else [value]
+    return bool(targets) and all(
+        isinstance(item, str) and ENTITY_ID.fullmatch(item)
+        and item.split(".")[0] in domains for item in targets
+    )
+
+def allowed_alarm(action, data, reply):
+    if not isinstance(data, dict):
+        return False
+    if action in ("list", "stop", "snooze"):
+        return not data and reply == (action == "list")
+    if action != "set" or not reply or data.keys() != {
+        "id", "name", "time", "days", "enabled", "sound", "snooze_minutes",
+        "volume", "ramp_seconds", "light_minutes"
+    }:
+        return False
+    limits = {"id": 64, "name": 80, "time": 5, "days": 27, "sound": 80, "volume": 7}
+    return (
+        all(isinstance(data[key], str) and len(data[key]) <= limit for key, limit in limits.items())
+        and bool(re.fullmatch(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]", data["time"]))
+        and set(data["days"].split(",")) <= {"", "mon", "tue", "wed", "thu", "fri", "sat", "sun"}
+        and data["volume"] in ("static", "gentle", "silent")
+        and type(data["enabled"]) is bool
+        and all(type(data[key]) is int and 0 <= data[key] <= limit for key, limit in
+                {"snooze_minutes": 60, "ramp_seconds": 300, "light_minutes": 30}.items())
+    )
+
+
+def allowed(message, caller=None):
+    if not isinstance(message, dict) or type(message.get("id")) is not int:
+        return False
+    kind = message.get("type")
+    if not isinstance(kind, str):
+        return False
+    keys = message.keys() - {"type", "id"}
+    if kind == "config_entries/get":
+        return keys == {"domain"} and message["domain"] == "music_assistant"
+    if kind in READ_REQUESTS:
+        return not keys
+    if kind == "subscribe_events":
+        return keys == {"event_type"} and message["event_type"] == "state_changed"
+    if kind == "weather/subscribe_forecast":
+        return (keys == {"forecast_type", "entity_id"}
+                and message["forecast_type"] in ("daily", "hourly")
+                and valid_targets(message["entity_id"], {"weather"}))
+    if kind != "call_service" or keys - {"domain", "service", "service_data", "return_response"}:
+        return False
+    domain, service = message.get("domain"), message.get("service")
+    if not isinstance(domain, str) or not isinstance(service, str):
+        return False
+    if domain == "number":
+        data = message.get("service_data")
+        if (not caller or service != "set_value" or not isinstance(data, dict)
+                or data.keys() != {"entity_id", "value"}):
+            return False
+        entity, value = data["entity_id"], data["value"]
+        return (isinstance(entity, str)
+                and bool(re.fullmatch(r"number\." + re.escape(caller)
+                    + r"_(?:screen_brightness|playback_(?:main|media|voice|alerts|feedback)_volume)", entity))
+                and type(value) in (int, float) and 0 <= value <= 100)
+    if domain == "switch":
+        data = message.get("service_data")
+        return (bool(caller) and service in ("turn_on", "turn_off")
+                and isinstance(data, dict) and data.keys() == {"entity_id"}
+                and data["entity_id"] == f"switch.{caller}_screen_auto_brightness")
+    if domain == "calendar":
+        data = message.get("service_data")
+        if (service != "create_event" or message.get("return_response") is True
+                or not isinstance(data, dict)
+                or data.keys() != {"entity_id", "summary", "start_date", "end_date"}):
+            return False
+        entity, summary = data["entity_id"], data["summary"]
+        if (not isinstance(entity, str) or not valid_targets(entity, {"calendar"})
+                or (CALENDAR_ENTITIES and entity not in CALENDAR_ENTITIES)
+                or not isinstance(summary, str) or not 1 <= len(summary.strip()) <= 200):
+            return False
+        try:
+            start, end = data["start_date"], data["end_date"]
+            return (all(isinstance(value, str) and re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", value)
+                        for value in (start, end))
+                    and datetime.fromisoformat(end) - datetime.fromisoformat(start) == timedelta(days=1))
+        except ValueError:
+            return False
+    if domain == "weather":
+        data = message.get("service_data")
+        return (service == "get_forecasts" and message.get("return_response") is True
+                and isinstance(data, dict) and data.keys() == {"entity_id", "type"}
+                and isinstance(data["entity_id"], str) and valid_targets(data["entity_id"], {"weather"})
+                and data["type"] in ("daily", "hourly"))
+    if domain == "esphome":
+        data = message.get("service_data")
+        if caller and service == caller + "_timer_start":
+            if (message.get("return_response") is not True or not isinstance(data, dict)
+                    or data.keys() != {"duration", "label"}):
+                return False
+            duration, label = data["duration"], data["label"]
+            return (isinstance(duration, str) and bool(re.fullmatch(r"[1-9][0-9]{0,4} seconds", duration))
+                    and int(duration.split()[0]) <= 86400
+                    and isinstance(label, str) and len(label) <= 80)
+        if caller and service == caller + "_timer_cancel":
+            return (message.get("return_response") is True and isinstance(data, dict) and data.keys() == {"id"}
+                    and isinstance(data["id"], str) and bool(re.fullmatch(r"(?:local:)?[a-zA-Z0-9_-]{1,64}", data["id"]))
+                    and data["id"] != "all")
+        if caller and service.startswith(caller + "_alarm_"):
+            return allowed_alarm(service[len(caller) + 7:], data, message.get("return_response") is True)
+        return (
+            caller is not None
+            and service == caller + "_call"
+            and keys == {"domain", "service", "service_data"}
+            and isinstance(data, dict) and data.keys() == {"peer", "video"}
+            and isinstance(data["peer"], str) and 0 < len(data["peer"].strip()) <= 128
+            and type(data["video"]) is bool
+        )
+    fields = SERVICE_FIELDS.get((domain, service))
+    data = message.get("service_data")
+    if fields is None or not isinstance(data, dict):
+        return False
+    if domain == "music_assistant":
+        return not (data.keys() - fields)
+    if data.keys() - fields - {"entity_id"}:
+        return False
+    if domain == "climate" and service == "set_temperature":
+        settings = data.keys() - {"entity_id"}
+        if settings not in ({"temperature"}, {"target_temp_low", "target_temp_high"}):
+            return False
+        if any(type(data[key]) not in (int, float) or not -100 <= data[key] <= 300 for key in settings):
+            return False
+        if "target_temp_low" in data and data["target_temp_low"] > data["target_temp_high"]:
+            return False
+    if domain == "climate" and service == "set_hvac_mode" and data.get("hvac_mode") not in (
+        "off", "heat", "cool", "heat_cool", "auto", "dry", "fan_only"
+    ):
+        return False
+    if domain == "light" and service == "turn_on":
+        for key, low, high in (("brightness_pct", 0, 100), ("color_temp_kelvin", 1000, 15000)):
+            if key in data and (type(data[key]) is not int or not low <= data[key] <= high):
+                return False
+        if "rgb_color" in data:
+            channels = data["rgb_color"]
+            if ("color_temp_kelvin" in data or not isinstance(channels, list) or len(channels) != 3
+                    or any(type(channel) is not int or not 0 <= channel <= 255 for channel in channels)):
+                return False
+    if domain == "tts" and not valid_targets(data.get("media_player_entity_id"), {"media_player"}):
+        return False
+    target = data.get("entity_id")
+    if domain == "homeassistant":
+        targets = target if isinstance(target, list) else [target]
+        if any(isinstance(item, str) and item.startswith("switch.")
+               and item.endswith("_screen_auto_brightness") for item in targets):
+            return False
+    return valid_targets(target, TOGGLE_DOMAINS if domain == "homeassistant" else {domain})
+
+def is_text_entity(entity_id):
+    return isinstance(entity_id, str) and entity_id.startswith("text.")
+
+
+def dashboard_payload(payload):
+    if payload.get("type") == "event":
+        event = payload.get("event", {})
+        if (event.get("event_type") == "state_changed"
+                and is_text_entity(event.get("data", {}).get("entity_id"))):
+            return None
+    result = payload.get("result")
+    if payload.get("type") == "result" and isinstance(result, list):
+        payload["result"] = [
+            item for item in result
+            if not (isinstance(item, dict) and "state" in item
+                    and is_text_entity(item.get("entity_id")))
+        ]
+    return payload
+
+
 async def socket(request):
     authorize(request)
     origin = request.headers.get("Origin")
@@ -40,15 +439,151 @@ async def socket(request):
                 raise web.HTTPBadGateway(text="Home Assistant rejected the configured credential.")
             browser = web.WebSocketResponse(heartbeat=30)
             await browser.prepare(request)
-            await browser.send_json({"type": "auth_ok", "ha_url": HOST})
+            await browser.send_json({
+                "type": "auth_ok", "ha_url": HOST,
+                "calendar_entities": sorted(CALENDAR_ENTITIES),
+                "security_controls": bool(request.secure and re.fullmatch(r"[0-9]{4,12}", SECURITY_PIN)
+                                          and re.fullmatch(r"alarm_control_panel\.[a-z0-9_]+", SECURITY_ENTITY)),
+                "security_entity": SECURITY_ENTITY,
+                "camera_entities": sorted(CAMERA_ENTITIES),
+                "music_assistant_url": os.environ.get("HUB_MUSIC_ASSISTANT_URL", ""),
+            })
+            alarm_subscriptions = {}
+            camera_sessions = {}
 
             async def relay(source, destination):
                 async for message in source:
                     if message.type == WSMsgType.TEXT:
-                        await destination.send_str(message.data)
+                        payload = dashboard_payload(json.loads(message.data))
+                        if payload is None:
+                            continue
+                        if alarm_subscriptions or camera_sessions:
+                            camera = camera_sessions.get(payload.get("id"))
+                            if camera:
+                                event = payload.get("event") or {}
+                                if event.get("type") == "session":
+                                    camera["session_id"] = event.get("session_id")
+                                if payload.get("type") == "result" and not payload.get("success"):
+                                    camera_sessions.pop(payload["id"], None)
+                            if payload.get("type") == "event" and payload.get("id") in alarm_subscriptions:
+                                data = payload["event"].get("data", {})
+                                if data.get("device_id") != alarm_subscriptions[payload["id"]]:
+                                    continue
+                        await destination.send_json(payload)
+
+            async def relay_commands():
+                async for frame in browser:
+                    if frame.type != WSMsgType.TEXT:
+                        continue
+                    try:
+                        command = json.loads(frame.data)
+                    except ValueError:
+                        await browser.close(code=1007)
+                        return
+                    if isinstance(command, dict) and type(command.get("id")) is int:
+                        kind = command.get("type")
+                        entity = command.get("entity_id")
+                        if isinstance(entity, str) and entity in CAMERA_ENTITIES:
+                            if kind in ("camera/capabilities", "camera/webrtc/get_client_config") and command.keys() == {"id", "type", "entity_id"}:
+                                await upstream.send_json(command)
+                                continue
+                            if (kind == "camera/webrtc/offer" and not camera_sessions
+                                    and command.keys() == {"id", "type", "entity_id", "offer"}
+                                    and isinstance(command["offer"], str) and len(command["offer"]) <= 65536):
+                                camera_sessions[command["id"]] = {"entity_id": entity, "session_id": None}
+                                await upstream.send_json(command)
+                                continue
+                            if (kind == "camera/webrtc/candidate"
+                                    and command.keys() == {"id", "type", "entity_id", "session_id", "candidate"}
+                                    and isinstance(command["session_id"], str) and isinstance(command["candidate"], dict)
+                                    and any(s["entity_id"] == entity and s["session_id"] == command["session_id"]
+                                            for s in camera_sessions.values())):
+                                await upstream.send_json(command)
+                                continue
+                        if (kind == "unsubscribe_events" and command.keys() == {"id", "type", "subscription"}
+                                and type(command["subscription"]) is int and command["subscription"] in camera_sessions):
+                            camera_sessions.pop(command["subscription"])
+                            await upstream.send_json(command)
+                            continue
+                    if (isinstance(command, dict) and command.get("type") == "hub/security_action"
+                            and type(command.get("id")) is int
+                            and command.keys() == {"id", "type", "action", "pin"}):
+                        action, pin = command["action"], command["pin"]
+                        outcome = "Security controls are unavailable."
+                        if (request.secure and re.fullmatch(r"[0-9]{4,12}", SECURITY_PIN)
+                                and re.fullmatch(r"alarm_control_panel\.[a-z0-9_]+", SECURITY_ENTITY)
+                                and isinstance(action, str) and action in SECURITY_ACTIONS
+                                and isinstance(pin, str) and re.fullmatch(r"[0-9]{4,12}", pin)):
+                            now = time.monotonic()
+                            SECURITY_ATTEMPTS[:] = [attempt for attempt in SECURITY_ATTEMPTS if now-attempt < 60]
+                            if len(SECURITY_ATTEMPTS) >= 5:
+                                outcome = "Too many attempts. Try again in one minute."
+                            else:
+                                SECURITY_ATTEMPTS.append(now)
+                                outcome = "PIN was not accepted."
+                                if hmac.compare_digest(pin, SECURITY_PIN):
+                                    service = action if action == "alarm_disarm" else "alarm_" + action
+                                    try:
+                                        async with session.post(
+                                            HOST + "/api/services/alarm_control_panel/" + service,
+                                            headers={"Authorization": "Bearer " + TOKEN},
+                                            json={"entity_id": SECURITY_ENTITY, "code": pin},
+                                            allow_redirects=False, timeout=ClientTimeout(total=8)
+                                        ) as response:
+                                            outcome = ("Request sent. Check the panel status."
+                                                       if 200 <= response.status < 300 else "Alarmo rejected the request.")
+                                    except (ClientError, TimeoutError):
+                                        outcome = "Could not reach Alarmo."
+                        await browser.send_json({"type": "result", "id": command["id"],
+                                                 "success": True, "result": outcome})
+                        continue
+                    if (isinstance(command, dict) and command.get("type") == "hub/intercom_source"
+                            and type(command.get("id")) is int and command.keys() == {"type", "id"}):
+                        source = await discover_intercom_source(session, request.remote)
+                        await browser.send_json({"type": "result", "id": command["id"],
+                                                 "success": True, "result": source})
+                        continue
+                    if (isinstance(command, dict) and command.get("type") == "hub/assistant_wake"
+                            and type(command.get("id")) is int and command.keys() == {"type", "id"}):
+                        device = await discover_intercom_device(session, request.remote)
+                        button = device[4] if device else None
+                        started = False
+                        if isinstance(button, str) and re.fullmatch(r"button\.[a-z0-9_]+_assistant_[12]_wake", button):
+                            try:
+                                async with session.post(HOST + "/api/services/button/press",
+                                                        headers={"Authorization": "Bearer " + TOKEN},
+                                                        json={"entity_id": button}, allow_redirects=False,
+                                                        timeout=ClientTimeout(total=5)) as response:
+                                    started = 200 <= response.status < 300
+                            except (ClientError, TimeoutError):
+                                pass
+                        await browser.send_json({"type": "result", "id": command["id"],
+                                                 "success": True, "result": started})
+                        continue
+                    caller = None
+                    if (isinstance(command, dict) and command.get("type") == "subscribe_events"
+                            and command.keys() == {"type", "id", "event_type"}
+                            and type(command["id"]) is int
+                            and isinstance(command["event_type"], str)
+                            and command["event_type"] in ALARM_EVENTS):
+                        device = await discover_intercom_device(session, request.remote)
+                        if device and len(alarm_subscriptions) < len(ALARM_EVENTS) and command["id"] not in alarm_subscriptions:
+                            alarm_subscriptions[command["id"]] = device[3]
+                            await upstream.send_json(command)
+                            continue
+                    if (isinstance(command, dict) and command.get("type") == "call_service"
+                            and command.get("domain") in ("esphome", "number", "switch")):
+                        caller = await discover_intercom_source(session, request.remote)
+                    if allowed(command, caller):
+                        await upstream.send_json(command)
+                    elif isinstance(command, dict) and type(command.get("id")) is int:
+                        await browser.send_json({
+                            "type": "result", "id": command["id"], "success": False,
+                            "error": {"code": "not_allowed", "message": "Unavailable on this hub."},
+                        })
 
             tasks = [
-                asyncio.create_task(relay(browser, upstream)),
+                asyncio.create_task(relay_commands()),
                 asyncio.create_task(relay(upstream, browser)),
             ]
             try:
@@ -64,5 +599,12 @@ async def health(request):
     return web.Response(text="ok")
 
 app = web.Application()
-app.add_routes([web.get("/", index), web.get("/api/websocket", socket), web.get("/health", health)])
-web.run_app(app, port=80)
+app.add_routes([web.get("/", index), web.get("/api/websocket", socket), web.get("/health", health),
+                web.post("/api/weather-audio", forecast_audio), web.get("/api/calendar", calendar_events),
+                web.get("/api/sleep-sounds", sleep_sounds), web.post("/api/sleep-sounds", sleep_sounds)])
+if __name__ == "__main__":
+    tls = None
+    if os.environ.get("HUB_TLS_CERT") and os.environ.get("HUB_TLS_KEY"):
+        tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        tls.load_cert_chain(os.environ["HUB_TLS_CERT"], os.environ["HUB_TLS_KEY"])
+    web.run_app(app, port=80, ssl_context=tls)

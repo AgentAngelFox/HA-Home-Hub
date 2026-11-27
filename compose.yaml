@@ -1,7 +1,16 @@
 services:
   hub:
-    build:
-      context: .
+    build: .
     ports:
-      - "${HUB_PORT:-8080}:80"
+      - "${HUB_BIND_ADDRESS:-0.0.0.0}:${HUB_PORT:-8021}:80"
+    environment:
+      HA_URL: "${HA_URL:?Configure the Home Assistant URL}"
+      HA_ACCESS_TOKEN: "${HA_ACCESS_TOKEN:?Configure the Home Assistant credential}"
+      HUB_LAN_NETWORKS: "${HUB_LAN_NETWORKS:?Configure the allowed LAN subnet}"
+      HUB_CONFIG_REVISION: "lanovo-os-calendar-buttons"
+      HUB_CAMERA_ENTITIES: "${HUB_CAMERA_ENTITIES:-}"
+      HUB_CALENDAR_ENTITIES: "${HUB_CALENDAR_ENTITIES:-}"
+      HUB_MUSIC_ASSISTANT_URL: "${HUB_MUSIC_ASSISTANT_URL:-}"
+      HUB_SECURITY_ENTITY: "${HUB_SECURITY_ENTITY:-}"
+      HUB_SECURITY_PIN: "${HUB_SECURITY_PIN:-}"
     restart: unless-stopped

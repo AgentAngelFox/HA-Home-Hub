@@ -1,3 +1,5 @@
 *
 !Dockerfile
+!server.py
+!requirements.txt
 !hub.html
