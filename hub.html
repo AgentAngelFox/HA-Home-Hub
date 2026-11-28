@@ -208,8 +208,20 @@ hr{border:0;border-top:1px solid rgba(255,255,255,.35);margin:.8rem 0}
 .tile.blu{background:var(--tint)}.tile.blu .ic{fill:var(--bl)}
 .tile.ye{background:var(--ye)}.tile.ye .ic{fill:#b06f00}
 .tr{display:flex;justify-content:space-between}
-.tb{font-size:1.9rem;margin-top:auto}
-.tn{color:var(--sub);font-size:1rem;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.tile-body{display:block;width:100%;min-width:0;margin-top:auto;text-align:left}
+.tile-icon{display:inline-grid;place-items:center;min-width:44px;min-height:44px}
+.tb{display:block;font-size:clamp(1.25rem,2.6vw,1.9rem);overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.tn{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;overflow-wrap:anywhere;color:var(--sub);font-size:1rem}
+.tile-room{display:block;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;color:var(--sub)}
+.tile.has-entity-text{container-type:inline-size;padding:clamp(.65rem,1.6vw,1rem)}
+.has-entity-text .tile-body{box-sizing:border-box;padding:.15rem .2rem .35rem;line-height:1.15}
+.has-entity-text .tb{font-size:clamp(1rem,16cqi,1.9rem)}
+.has-entity-text .tn{font-size:clamp(.8rem,9cqi,1rem)}
+.has-entity-text .tile-room{font-size:clamp(.7rem,8cqi,.85rem)}
+@container (max-width: 105px){
+  .has-entity-text .tn{-webkit-line-clamp:1}
+  .has-entity-text .tile-icon{min-height:32px}
+}
 @media (orientation:landscape){
   .home-control-page{padding-bottom:2rem}
   #cats{width:47%}
@@ -1939,10 +1951,10 @@ function openRooms(scrollTop=0){
         label.append(E('strong','',available(id)?cap(S[id].state):'Offline'),E('small','',nm(id)));
         card.append(label);return card;
       }
-      const tile=tileEl(id),activate=tile.onclick;
+      const tile=tileEl(id,back),activate=tile.onclick;
       tile.onclick=event=>{
         const restore=back();
-        activate(event);
+        activate?.(event);
         if(!body.contains(tile))sheetBack=restore;
       };
       return tile;
@@ -1998,7 +2010,7 @@ function paintLock(id,icon,stateText,button){
   button.textContent=changing?cap(value):action?cap(action):'Lock control unavailable';
   button.setAttribute('aria-label',action?cap(action)+' '+name:'Lock control unavailable for '+name);
 }
-function openLockDetails(id){
+function openLockDetails(id,back=openLocks){
   const panel=E('div','lock-detail'),info=E('div','lock-detail-info'),controls=E('div','lock-detail-controls');
   const icon=E('div','lock-detail-icon'),state=E('strong'),button=E('button','ob'),status=E('p');
   status.setAttribute('role','status');
@@ -2007,7 +2019,7 @@ function openLockDetails(id){
   info.append(E('small','',aName(id)||'Home'),state,status);
   if(S[id]?.attributes?.code_format)info.append(E('p','','This lock requires a code. Use Home Assistant to control it.'));
   controls.append(icon,button);panel.append(info,controls);
-  openSheet(nm(id),panel,()=>{refreshLockView=undefined},openLocks);
+  openSheet(nm(id),panel,()=>{refreshLockView=undefined},back);
   refreshLockView=changed=>{if(changed===id)paintLock(id,icon,state,button)};
   refreshLockView(id);
 }
@@ -2349,16 +2361,46 @@ function climSheet(i){
 const TD=['lock','light','cover','climate','switch','fan','input_boolean','binary_sensor','camera'],BS=['motion','occupancy','presence','door','window','opening','garage_door'];
 const okBS=i=>dom(i)!=='binary_sensor'||BS.indexOf(S[i].attributes.device_class)>-1;
 function info(s){const i=s.entity_id,d=dom(i),a=s.attributes,st=s.state,on=st==='on',T=()=>call('homeassistant','toggle',{entity_id:i});
-  if(d==='lock')return{big:cap(st),ico:'lock',cls:st==='locked'?'blu':'ye',go:()=>call('lock',st==='locked'?'unlock':'lock',{entity_id:i})};
+  if(d==='lock')return{big:cap(st),ico:['unlocked','open','opening','locking'].includes(st)?'unlocked':'lock',
+    cls:st==='locked'?'blu':'ye',go:lockOperation(s)&&!lockCommands.has(i)?status=>operateLock(i,status):undefined,
+    more:()=>openLockDetails(i,null)};
   if(d==='binary_sensor'){const m=['motion','occupancy','presence'].indexOf(a.device_class)>-1;return{big:m?(on?'Motion':'No motion'):(on?'Open':'Closed'),ico:m?'walk':'lock',cls:on?'ye':''}}
-  if(d==='light')return{big:on?(a.brightness!=null?Math.round(a.brightness/2.55)+'%':'On'):'Off',ico:'light',cls:on?'ye':'',go:dimmable(a)?()=>lightSheet(i):T,more:()=>lightSheet(i)};
+  if(d==='light')return{big:on?(a.brightness!=null?Math.round(a.brightness/2.55)+'%':'On'):'Off',ico:'light',cls:on?'ye':'',go:T,more:()=>lightSheet(i)};
   if(d==='cover')return{big:cap(st),ico:'cover',cls:st==='open'?'ye':'blu',go:()=>call('cover','toggle',{entity_id:i})};
   if(d==='climate')return{big:a.current_temperature!=null?Math.round(a.current_temperature)+'°':cap(st),ico:'temp',cls:st!=='off'?'blu':'',go:()=>climSheet(i),more:()=>climSheet(i)};
-  if(d==='camera')return{big:'Camera',ico:'cam'};
+  if(d==='camera')return{big:'Camera',ico:'cam',go:()=>openCamera(i)};
   return{big:on?'On':'Off',ico:'power',cls:on?'ye':'',go:T}}
-function tileEl(i){const t=info(S[i]),e=E('div','tile '+(t.cls||''));
-  e.innerHTML='<div class="tr">'+ic(t.ico)+(t.more?'<span class="chev">'+ic('chev','#5f6368')+'</span>':'')+'</div><div class="tb">'+t.big+'</div><div class="tn">'+nm(i)+'<br><small>'+aName(i)+'</small></div>';
-  e.onclick=ev=>{if(t.more&&ev.target.closest('.chev'))t.more();else if(t.go)t.go()};return e}
+function tileEl(i,returnToRoom){
+  const t=info(S[i]),e=E('div','tile has-entity-text '+(t.cls||'')),name=nm(i),area=aName(i);
+  const top=E('div','tr'),icon=E(t.more?'button':'span',t.more?'tile-icon':'',ic(t.ico));
+  if(t.more){
+    icon.type='button';
+    icon.setAttribute('aria-label','Open settings for '+name);
+    icon.onclick=event=>{
+      event.stopPropagation();
+      const restore=returnToRoom?.();
+      t.more();
+      if(restore)sheetBack=restore;
+    };
+  }
+  top.append(icon);
+  const body=E(t.go?'button':'div','tile-body');
+  const label=E('span','tn'),state=E('span','tb'),roomLabel=E('small','tile-room');
+  label.textContent=name;state.textContent=t.big;roomLabel.textContent=area;
+  body.title=[name,t.big,area].filter(Boolean).join(' · ');
+  body.append(state,label,roomLabel);
+  if(t.go){
+    body.type='button';
+    if(dom(i)==='lock'){
+      const feedback=E('small','tile-room');
+      feedback.setAttribute('role','status');
+      body.append(feedback);
+      e.onclick=()=>t.go(feedback);
+    }else e.onclick=t.go;
+  }
+  e.append(top,body);
+  return e;
+}
 function editEntities(back){
   const panel=E('div'),filter=E('input','entity-filter'),list=E('div','entity-options');
   const add=E('button','entity-add','+ Add device');
@@ -2406,9 +2448,13 @@ function addDev(back){
 
 /* ---------- media (Music Assistant) ---------- */
 function mediaDeviceKind(id){
-  const {attributes}=S[id],platform=reg[id]?.platform;
-  if(platform==='esphome'||/lanovo|lenovo|smart.display|nest.hub/i.test([id,nm(id),attributes.model].join(' ')))return 'display';
-  if(['speaker','receiver'].includes(attributes.device_class)||/speaker|soundbar/i.test([attributes.icon,nm(id)].join(' ')))return 'speaker';
+  const {attributes}=S[id],entity=reg[id];
+  const hardware=echoDevices.find(device=>device.id&&[entity?.device_id,entity?.parent_id].includes(device.id));
+  const description=[id,nm(id),attributes.model,hardware?.model].join(' ');
+  if(/\b(biscuit|radar)\b|echo[ _-]*dot/i.test(description))return 'speaker';
+  if(/lanovo|lenovo|smart.display|nest.hub|\b(amber|blueberry|penghu)\b/i.test(description))return 'display';
+  if(['speaker','receiver'].includes(attributes.device_class)||/speaker|soundbar/i.test([attributes.icon,description].join(' ')))return 'speaker';
+  if(entity?.platform==='esphome')return 'display';
   return 'tv';
 }
 function openMediaDevices(players=ids(['media_player']),back){
