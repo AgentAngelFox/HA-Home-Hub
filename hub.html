@@ -2560,15 +2560,24 @@ function assist(){
     assistantButton.toggleAttribute('data-listening',on);
     status.toggleAttribute('data-listening',on);
   };
-  function tone(frequency){
-    if(audio?.state!=='running')return;
-    const oscillator=audio.createOscillator(),gain=audio.createGain(),now=audio.currentTime;
-    oscillator.frequency.value=frequency;
-    oscillator.connect(gain);gain.connect(audio.destination);
-    gain.gain.setValueAtTime(.065,now);
-    gain.gain.exponentialRampToValueAtTime(.001,now+.1);
-    oscillator.onended=()=>{oscillator.disconnect();gain.disconnect()};
-    oscillator.start(now);oscillator.stop(now+.11);
+  const cues={
+    listening:'data:audio/mpeg;base64,SUQzBAAAAAAAIlRTU0UAAAAOAAADTGF2ZjYxLjEuMTAwAAAAAAAAAAAAAAD/81jAAAAAAAAAAAAASW5mbwAAAA8AAAAKAAAE7AA6Ojo6Ojo6OjpQUFBQUFBQUFBQZmZmZmZmZmZmZnx8fHx8fHx8fHySkpKSkpKSkpKSqKioqKioqKioqL6+vr6+vr6+vr7U1NTU1NTU1NTU6urq6urq6urq6v////////////8AAAAATGF2YzYxLjMuAAAAAAAAAAAAAAAAJALAAAAAAAAABOw+0xRjAAAAAAAAAAAAAAD/8zjEABQghqwfTzACKauwAhv2NXoeo1e/v/TWYafJWJuAsALAEAJAOBCJVeowAAAAQIIAgCYPg+D4fDBQEAQAYPgcHwfBAEAQBAEwfP+U/UGMp8H3icHAQyAP8p71ThVAYATmAwG24GAAAAL/8zjEDhgxms5fj5gCcmEeVn2BHi2vqKUPwtotuKOEQE0AjyOEJIBULBNQXao+TRs5dNVz7YoElmJoz/90SJJOQH/8miLGRSEHjmmWo0E/P1uZZFhliZHNI0vF4vI/8FVl6v9TkB1Nch9S2Wv/8zjEDBdxXmAJ3UgCC0dAUARg+CRheHAQJRgmIRkOahqHzhnPC5nAN5gkABgiBQKAaJtAqELbEYFgOBZABBdGFzZGTCwkI9n5wum6vYKIEDCNuHn895OGT8L2caCrrall33gd1p7KGwv037n/8zjEDRdRGpwA1hjND1w89jvtgdF+mhtMCqQXpQuH3YgmHoW7jhwQ/r3rsX20peysCc6ThdU85BIjgJGdQVoSuATGgxNiwdsvOL2GXon24K+43ZHULA4K5nlp2r7VyBDqbl1gAIUDGAgZMtT/8zjEDhho0rEeHjqiMSGqMWNiGxMUW1lTb3rvMtww052XRboztAKYgggZEJOfiJaZDCqgkAIFBwDMwry2tsErAEEhcBCwFFSQ+AhcBA0aCpI1nVgqEnt8eZd8OP/s/WDKaUy6j179U80/+UP/8zjECxOaqkwA4Ad07/RuQuCVgJdUAISTBokMN7Ez60jDwlWU3GJU9/nef/9lsRlC0QoBzDgnEFOOK5kyCIjCAhL9g4ImFwIllRd53///YVX//WTsvo5aIKESHRx0fZAvkwaAVEJE0wSA8wD/8zjEGxpIziwA7vzIwbM1NLP6hbOOIgMzjwKoy/kYmdf+s5qZkLBhgACCYwKABDEDDONIMpAwqwODA+AeMAgBwwAQGzA4ANXxK7BL///1u99n9f7/M/VPbUVWKvho2yyRS+FgyXIKElQRgdn/8zjEEBkIziAAEzooFAZMrGBPqGBMkgsEgrcBib+Rin5//ljGo03F2kyREBhjY1JzgAphUHI8RAsAIKA4uambaso/1BrvU2OADcROw0Mrj/tUr1WhUObsNv2sZLMXO+/0VZ60DzROqBaLxWD/8zjEChMQyhwAAzQoZMYyD851k6A0yIZgzxR/vLf4Ybz7YtxiSr9Fh5uq53n5i3QYfaG4iRUXvI/4iVt8jyW3rWn/87O+d1ObsRpRiVj7VcAk626IZP5cnUDLpLk5KI4y4tzNLGvBrCjZe0f/8zjEHBCQwgC+CZ6AsVFJcQkjA1hDSiUCWigy7kf+PG/dyLaypZDLf7TtDP/7Tr4/+PqVTEFNRTMuMTAwVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVU=',
+    accepted:'data:audio/mpeg;base64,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'
+  };
+  let cueBuffers;
+  function prepareCues(){
+    cueBuffers??=Object.fromEntries(Object.entries(cues).map(([name,url])=>[
+      name,fetch(url).then(response=>response.arrayBuffer()).then(bytes=>audio.decodeAudioData(bytes)).catch(()=>null)
+    ]));
+  }
+  async function playCue(name){
+    const buffer=await cueBuffers?.[name];
+    if(closed||!buffer||audio?.state!=='running')return;
+    const source=audio.createBufferSource();
+    source.buffer=buffer;
+    source.connect(audio.destination);
+    source.onended=()=>source.disconnect();
+    source.start();
   }
   mic.onclick=async()=>{
     mic.disabled=true;
@@ -2581,20 +2590,20 @@ function assist(){
     if(!SR){status.textContent='Voice input is unavailable in this browser. You can still type a request.';mic.disabled=false;return}
     const Audio=window.AudioContext||window.webkitAudioContext;
     if(Audio){
-      try{audio=audio||new Audio();audio.resume().catch(()=>{})}catch(error){}
+      try{audio=audio||new Audio();audio.resume().catch(()=>{});prepareCues()}catch(error){}
     }
     try{
       recognition=new SR();recognition.lang='en-US';
       status.textContent='Starting microphone…';
-      recognition.onstart=()=>{if(!closed){status.textContent='Listening…';setListening(true);tone(780)}};
+      recognition.onstart=()=>{if(!closed){status.textContent='Listening…';setListening(true);playCue('listening')}};
       recognition.onaudiostart=()=>{capturing=true};
       recognition.onaudioend=()=>{
         if(closed)return;
         setListening(false);
-        if(capturing){tone(560);if(status.textContent==='Listening…')status.textContent='Processing…'}
+        if(capturing){if(status.textContent==='Listening…')status.textContent='Processing…'}
         capturing=false;
       };
-      recognition.onresult=event=>{if(!closed){status.textContent='';say(event.results[0][0].transcript)}};
+      recognition.onresult=event=>{if(!closed){playCue('accepted');status.textContent='';say(event.results[0][0].transcript)}};
       recognition.onerror=event=>{if(closed)return;capturing=false;setListening(false);status.textContent=event.error==='not-allowed'||event.error==='service-not-allowed'?
         'This browser blocked the microphone. Allow microphone access or type a request.':'Voice input did not start. You can still type a request.'};
       recognition.onend=()=>{recognition=null;capturing=false;if(closed)return;setListening(false);mic.disabled=false;if(['Listening…','Processing…'].includes(status.textContent))status.textContent=''};
