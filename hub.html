@@ -2594,13 +2594,29 @@ async function intercom(mode){
 function assist(){
   const b=E('div',null,'<div id="chat"></div><div class="qs"><button>What’s the weather?</button><button>Which lights are on?</button><button>Is the front door locked?</button></div><div class="sb"><input id="ai" placeholder="Ask or tell me something"><button id="am">'+ic('mic','#5f6368')+'</button><button id="as" class="ob">Send</button></div>'),chat=b.querySelector('#chat'),inp=b.querySelector('#ai');
   const bub=(t,me)=>{chat.append(E('div','bub'+(me?' me':''),t));chat.lastChild.scrollIntoView()};
-  const say=async t=>{if(!t)return;bub(t,1);inp.value='';const r=await send({type:'conversation/process',text:t,language:'en',conversation_id:cid});
-    const sp=r&&r.response&&r.response.speech&&r.response.speech.plain&&r.response.speech.plain.speech;cid=r&&r.conversation_id;bub(sp||'Sorry, I couldn’t reach the assistant.');if(sp)speak(sp)};
+  const say=async(t,accepted)=>{
+    if(!t||closed||thinking)return;
+    thinking=true;mic.disabled=true;
+    status.textContent='Thinking…';bub(t,1);inp.value='';
+    try{
+      const [r]=await Promise.all([
+        send({type:'conversation/process',text:t,language:'en',conversation_id:cid}),
+        accepted?playCue('accepted'):undefined
+      ]);
+      if(closed)return;
+      const sp=r?.response?.speech?.plain?.speech;
+      cid=r?.conversation_id;bub(sp||'Sorry, I couldn’t reach the assistant.');
+      if(sp)speak(sp);
+    }finally{
+      thinking=false;
+      if(!closed){status.textContent='';mic.disabled=Boolean(recognition)}
+    }
+  };
   b.querySelectorAll('.qs button').forEach(x=>x.onclick=()=>say(x.textContent));b.querySelector('#as').onclick=()=>say(inp.value.trim());
   inp.onkeydown=e=>{if(e.key==='Enter')say(inp.value.trim())};
   const mic=b.querySelector('#am'),status=E('small','assistant-listening'),assistantButton=$('#ast');
   status.setAttribute('role','status');mic.setAttribute('aria-label','Start microphone');b.append(status);
-  let recognition=null,closed=false,audio,capturing=false;
+  let recognition=null,closed=false,audio,capturing=false,thinking=false,finishCue;
   const setListening=on=>{
     assistantButton.toggleAttribute('data-listening',on);
     status.toggleAttribute('data-listening',on);
@@ -2621,8 +2637,17 @@ function assist(){
     const source=audio.createBufferSource();
     source.buffer=buffer;
     source.connect(audio.destination);
-    source.onended=()=>source.disconnect();
-    source.start();
+    try{
+      await new Promise(resolve=>{
+        if(name==='accepted')finishCue=resolve;
+        source.onended=resolve;
+        source.start();
+      });
+    }catch(error){}
+    finally{
+      source.disconnect();
+      if(name==='accepted')finishCue=undefined;
+    }
   }
   mic.onclick=async()=>{
     mic.disabled=true;
@@ -2639,23 +2664,37 @@ function assist(){
     }
     try{
       recognition=new SR();recognition.lang='en-US';
+      let captureEnded=false,transcript='';
+      const submit=()=>{
+        if(!captureEnded||!transcript||closed)return;
+        const text=transcript;
+        transcript='';
+        say(text,true);
+      };
       status.textContent='Starting microphone…';
-      recognition.onstart=()=>{if(!closed){status.textContent='Listening…';setListening(true);playCue('listening')}};
-      recognition.onaudiostart=()=>{capturing=true};
+      recognition.onaudiostart=()=>{
+        if(closed)return;
+        capturing=true;
+        status.textContent='Listening…';
+        setListening(true);
+        playCue('listening');
+      };
       recognition.onaudioend=()=>{
         if(closed)return;
         setListening(false);
-        if(capturing){if(status.textContent==='Listening…')status.textContent='Processing…'}
+        captureEnded=capturing;
         capturing=false;
+        if(status.textContent==='Listening…')status.textContent='Processing…';
+        submit();
       };
-      recognition.onresult=event=>{if(!closed){playCue('accepted');status.textContent='';say(event.results[0][0].transcript)}};
+      recognition.onresult=event=>{transcript=event.results[0][0].transcript.trim();submit()};
       recognition.onerror=event=>{if(closed)return;capturing=false;setListening(false);status.textContent=event.error==='not-allowed'||event.error==='service-not-allowed'?
         'This browser blocked the microphone. Allow microphone access or type a request.':'Voice input did not start. You can still type a request.'};
-      recognition.onend=()=>{recognition=null;capturing=false;if(closed)return;setListening(false);mic.disabled=false;if(['Listening…','Processing…'].includes(status.textContent))status.textContent=''};
+      recognition.onend=()=>{recognition=null;capturing=false;if(closed)return;setListening(false);mic.disabled=thinking;if(['Listening…','Processing…','Starting microphone…'].includes(status.textContent))status.textContent=''};
       recognition.start();
     }catch(error){status.textContent='This browser could not open the microphone. You can still type a request.';mic.disabled=false}
   };
-  openSheet('Assistant',b,()=>{closed=true;setListening(false);recognition?.abort();audio?.close().catch(()=>{})})}
+  openSheet('Assistant',b,()=>{closed=true;setListening(false);recognition?.abort();finishCue?.();audio?.close().catch(()=>{})})}
 
 /* ---------- drawer (per-display settings) ---------- */
 function updateAppsHeight(){
