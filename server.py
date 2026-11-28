@@ -543,6 +543,13 @@ async def socket(request):
                         await browser.send_json({"type": "result", "id": command["id"],
                                                  "success": True, "result": source})
                         continue
+                    if (isinstance(command, dict) and command.get("type") == "hub/display_identity"
+                            and type(command.get("id")) is int and command.keys() == {"type", "id"}):
+                        device = await discover_intercom_device(session, request.remote)
+                        identity = {"source": device[0], "device_id": device[3]} if device else None
+                        await browser.send_json({"type": "result", "id": command["id"],
+                                                 "success": True, "result": identity})
+                        continue
                     if (isinstance(command, dict) and command.get("type") == "hub/assistant_wake"
                             and type(command.get("id")) is int and command.keys() == {"type", "id"}):
                         device = await discover_intercom_device(session, request.remote)

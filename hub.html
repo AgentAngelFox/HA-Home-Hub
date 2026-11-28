@@ -664,6 +664,7 @@ const roomLights=()=>{
 };
 const part=(h=new Date().getHours())=>h<5?'night':h<12?'morning':h<19?'afternoon':h<22?'evening':'night';
 let alarmSource=null, ringingAlarm=null, echoTimerSupported=false;
+let localDisplayId=null;
 function updateTheme(){
   let theme=cfg.theme;
   if(theme==='auto'){
@@ -731,7 +732,7 @@ const send=(o,full=false)=>new Promise(resolve=>{
 const call=(d,s,data)=>ws.send(JSON.stringify({id:mid++,type:'call_service',domain:d,service:s,service_data:data}));
 function connect(){
   ws=new WebSocket(location.origin.replace(/^http/,'ws')+'/api/websocket');
-  ws.onclose=()=>{activeCamera?.disconnect();connectionStatus.hidden=false;connectionStatus.textContent='Home Assistant unavailable. Retrying…';Object.keys(pend).forEach(id=>pend[id](null));pend={};maE=undefined;alarmSource=null;ringingAlarm=null;echoTimerSupported=false;setTimeout(connect,4000)};
+  ws.onclose=()=>{activeCamera?.disconnect();connectionStatus.hidden=false;connectionStatus.textContent='Home Assistant unavailable. Retrying…';Object.keys(pend).forEach(id=>pend[id](null));pend={};maE=undefined;alarmSource=null;localDisplayId=null;ringingAlarm=null;echoTimerSupported=false;setTimeout(connect,4000)};
   ws.onmessage=e=>{const m=JSON.parse(e.data);
     if(m.type==='auth_ok'){cfg.url=m.ha_url;fullCalendars=m.calendar_entities||[];cameraEntities=m.camera_entities||[];
       defaultMusicAssistantUrl=musicAssistantUrl(m.music_assistant_url);
@@ -795,11 +796,14 @@ async function init(){
   if(cur===2&&!mediaLoaded){mediaLoaded=true;maSearch('')}
   drawAll();
   const connection=ws;
-  const source=await send({type:'hub/intercom_source'});
+  const identity=await send({type:'hub/display_identity'});
+  const source=identity?.source||null;
   if(ws!==connection||ws.readyState!==WebSocket.OPEN)return;
+  localDisplayId=identity?.device_id||null;
   alarmSource=source;
   paintAutoBrightness();
   updateTheme();
+  if(cur===0)drawDay();
   if(source)send({type:'get_services'}).then(services=>{
     if(ws===connection&&alarmSource===source)echoTimerSupported=!!(services?.esphome?.[source+'_timer_start']&&services.esphome[source+'_timer_cancel']);
   });
@@ -2624,13 +2628,15 @@ function settingSection(name,description){
   return section;
 }
 function localDisplay(){
+  if(localDisplayId)return echoDevices.find(device=>device.id===localDisplayId);
   return echoDevices.find(device=>device.source===alarmSource);
 }
 let privacyNoticeTimer;
 function privacyNotice(data){
   const {entity_id:id,old_state:previous,new_state:current}=data;
-  const device=localDisplay();
-  if(!device||reg[id]?.platform!=='esphome'||reg[id].device_id!==device.id||
+  const deviceId=localDisplayId||localDisplay()?.id;
+  const entity=reg[id];
+  if(!deviceId||entity?.platform!=='esphome'||![entity.device_id,entity.parent_id].includes(deviceId)||
      !['on','off'].includes(previous?.state)||!['on','off'].includes(current?.state)||
      previous.state===current.state)return;
   const microphone=id.endsWith('_microphone_muted');
