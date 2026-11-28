@@ -773,9 +773,8 @@ async function init(){
   r[0].forEach(s=>{if(relevant(s.entity_id,s))S[s.entity_id]=compactState(s)});
   areas=(r[1]||[]).sort((a,b)=>a.name.localeCompare(b.name));loc=(r[4]&&r[4].location_name)||'';
   const dev={},parent={};(r[3]||[]).forEach(d=>{dev[d.id]=d.area_id;parent[d.id]=d.via_device_id});
-  const hardware=(r[3]||[]).filter(d=>/^(echolocal|lanovo)$/i.test(d.manufacturer||'')&&!d.via_device_id&&!d.disabled_by&&d.name);
-  const deviceKey=d=>(d.name_by_user||d.name).trim().toLowerCase();
-  echoDevices=hardware.filter((d,i)=>hardware.findIndex(other=>deviceKey(other)===deviceKey(d))===i).map(d=>({
+  const esphomeDevices=new Set((r[2]||[]).filter(e=>e.platform==='esphome').map(e=>parent[e.device_id]||e.device_id));
+  echoDevices=(r[3]||[]).filter(d=>esphomeDevices.has(d.id)&&/^(echolocal|lanovo)$/i.test(d.manufacturer||'')&&!d.via_device_id&&!d.disabled_by&&d.name).map(d=>({
     id:d.id,name:d.name_by_user||d.name,peer:d.name,model:d.model||'',area:d.area_id,
     source:d.name.toLowerCase().replace(/[^a-z0-9]+/g,'_').replace(/^_|_$/g,'')
   }));
