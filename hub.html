@@ -560,8 +560,19 @@ input[type=range]{width:100%;height:2rem;accent-color:#f9ab00}
   #tiles{--home-tile-size:min(clamp(8rem,32vw,15rem),calc((100cqh - 2.4rem)/4));grid-template-rows:repeat(4,var(--home-tile-size))}
 }
 </style>
+<style>
+#privacy-notice{position:fixed;z-index:1000;inset:.8rem 1.2rem auto;margin-inline:auto;max-width:42rem;
+  padding:.65rem 1rem;display:grid;grid-template-columns:1.5rem 1fr 1.5rem;align-items:center;gap:.6rem;
+  border:1px solid var(--sub);border-radius:.85rem;background:var(--card);color:var(--txt);
+  box-shadow:0 .2rem .8rem #0003;text-align:center;pointer-events:none}
+#privacy-notice[hidden]{display:none}
+#privacy-notice .privacy-icon{display:grid;place-items:center;position:relative}
+#privacy-notice[data-off=true] .privacy-icon::after{content:'';position:absolute;width:1.4rem;height:2px;
+  background:currentColor;transform:rotate(45deg)}
+</style>
 </head>
 <body>
+<div id="privacy-notice" role="status" hidden></div>
 <header id="top">
   <button id="ast" aria-label="Assistant"><i style="background:#4285f4"></i><i style="background:#ea4335"></i><i style="background:#fbbc04"></i><i style="background:#34a853"></i></button>
   <nav id="tabs"></nav>
@@ -646,7 +657,11 @@ const indicatorLight=i=>dom(i)==='light'&&/\b(?:status (?:led|light)|indicator(?
 const selectable=i=>available(i)&&!reg[i]?.hidden_by&&!reg[i]?.disabled_by&&!reg[i]?.entity_category;
 const vis=i=>selectable(i)&&(!indicatorLight(i)||cfg.extra.includes(i));
 const ids=d=>Object.keys(S).filter(i=>d.indexOf(dom(i))>-1&&vis(i)).sort((a,b)=>nm(a).localeCompare(nm(b)));
-const roomLights=()=>ids(['light']).filter(i=>!cfg.hidden.includes(i));
+const displayRoom=()=>localDisplay()?.area||(cfg.areas.length===1?cfg.areas[0]:null);
+const roomLights=()=>{
+  const area=displayRoom();
+  return area?ids(['light']).filter(id=>ent2area[id]===area&&!cfg.hidden.includes(id)):[];
+};
 const part=(h=new Date().getHours())=>h<5?'night':h<12?'morning':h<19?'afternoon':h<22?'evening':'night';
 let alarmSource=null, ringingAlarm=null, echoTimerSupported=false;
 function updateTheme(){
@@ -732,6 +747,7 @@ function connect(){
         if(d.new_state)S[d.entity_id]=compactState(d.new_state);else delete S[d.entity_id];
         if(domain==='media_player')refreshMediaDevices?.(d.entity_id);
         if(domain==='lock')refreshLockView?.(d.entity_id);
+        if(domain==='binary_sensor')showPrivacyNotice(d);
         if(domain==='switch'&&d.entity_id.endsWith('_screen_auto_brightness'))paintAutoBrightness();
         refreshRoomTile?.(d.entity_id);
         const securityPanel=$('#sb .security-panel');
@@ -1870,8 +1886,9 @@ function openCat(k){
     })));
   }
   if(k==='light'){
-    const lights=ids(['light']).filter(id=>!cfg.hidden.includes(id))
-      .sort((a,b)=>(aName(a)||'Unassigned').localeCompare(aName(b)||'Unassigned')||nm(a).localeCompare(nm(b)));
+    const lights=roomLights();
+    if(!lights.length)return openSheet('Lights',E('p','',displayRoom()?
+      'No lights are available in this room.':'Assign a room to this display to see its lights.'));
     return deviceSheet('Lights',lights.map(id=>({
       ico:'light',col:'#e8a317',name:nm(id),sub:aName(id)||'Unassigned',
       primaryLabel:'Toggle '+nm(id),
@@ -2608,6 +2625,28 @@ function settingSection(name,description){
 }
 function localDisplay(){
   return echoDevices.find(device=>device.source===alarmSource);
+}
+let privacyNoticeTimer;
+function privacyNotice(data){
+  const {entity_id:id,old_state:previous,new_state:current}=data;
+  const device=localDisplay();
+  if(!device||reg[id]?.platform!=='esphome'||reg[id].device_id!==device.id||
+     !['on','off'].includes(previous?.state)||!['on','off'].includes(current?.state)||
+     previous.state===current.state)return;
+  const microphone=id.endsWith('_microphone_muted');
+  if(!microphone&&!id.endsWith('_camera_covered'))return;
+  const off=current.state==='on';
+  return {icon:microphone?'mic':'cam',off,label:(microphone?'Mic ':'Camera ')+(off?'off':'on')};
+}
+function showPrivacyNotice(data){
+  const notice=privacyNotice(data);
+  if(!notice)return;
+  const banner=$('#privacy-notice'),icon=E('span','privacy-icon');
+  icon.setAttribute('aria-hidden','true');icon.innerHTML=ic(notice.icon);
+  banner.dataset.off=String(notice.off);
+  banner.replaceChildren(icon,E('span','',notice.label));banner.hidden=false;
+  clearTimeout(privacyNoticeTimer);
+  privacyNoticeTimer=setTimeout(()=>{banner.hidden=true},5000);
 }
 function displaySetting(suffix,domain){
   const device=localDisplay();

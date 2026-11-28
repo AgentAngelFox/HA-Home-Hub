@@ -7,7 +7,7 @@ services:
       HA_URL: "${HA_URL:?Configure the Home Assistant URL}"
       HA_ACCESS_TOKEN: "${HA_ACCESS_TOKEN:?Configure the Home Assistant credential}"
       HUB_LAN_NETWORKS: "${HUB_LAN_NETWORKS:?Configure the allowed LAN subnet}"
-      HUB_CONFIG_REVISION: "lanovo-os-calendar-buttons"
+      HUB_CONFIG_REVISION: "lanovo-os-privacy-notices"
       HUB_CAMERA_ENTITIES: "${HUB_CAMERA_ENTITIES:-}"
       HUB_CALENDAR_ENTITIES: "${HUB_CALENDAR_ENTITIES:-}"
       HUB_MUSIC_ASSISTANT_URL: "${HUB_MUSIC_ASSISTANT_URL:-}"
