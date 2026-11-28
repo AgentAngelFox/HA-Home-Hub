@@ -213,6 +213,11 @@ hr{border:0;border-top:1px solid rgba(255,255,255,.35);margin:.8rem 0}
 .tb{display:block;font-size:clamp(1.25rem,2.6vw,1.9rem);overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
 .tn{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;overflow-wrap:anywhere;color:var(--sub);font-size:1rem}
 .tile-room{display:block;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;color:var(--sub)}
+.entity-details{display:grid;grid-template-columns:minmax(7rem,1fr) minmax(0,3fr);gap:1rem}
+.entity-detail-tabs{display:flex;flex-direction:column;align-items:stretch;gap:.5rem}
+.entity-detail-tabs button[aria-pressed=true]{background:var(--tint);color:var(--bl)}
+.entity-detail-panel{min-width:0;overflow-wrap:anywhere;padding:1rem}
+.entity-detail-panel strong{display:block;font-size:1.65rem;margin-bottom:.75rem}
 .tile.has-entity-text{container-type:inline-size;padding:clamp(.65rem,1.6vw,1rem)}
 .has-entity-text .tile-body{box-sizing:border-box;padding:.15rem .2rem .35rem;line-height:1.15}
 .has-entity-text .tb{font-size:clamp(1rem,16cqi,1.9rem)}
@@ -649,6 +654,7 @@ I.calendar='M6 2h2v3h8V2h2v3h3v17H3V5h3zm-1 9v9h14v-9zm3 3h3v3H8z';
 I.speaker='M6 2h12a2 2 0 0 1 2 2v16a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2zm0 2v16h12V4zm6 1a2 2 0 1 1 0 4 2 2 0 0 1 0-4zm0 5a4 4 0 1 1 0 8 4 4 0 0 1 0-8zm0 2a2 2 0 1 0 0 4 2 2 0 0 0 0-4z';
 I.display='M4 3h16a2 2 0 0 1 2 2v11a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2zm0 2v11h16V5zm2 15h12l2 2H4zm3-10h2v2H9zm4 0h2v2h-2z';
 const ic=(k,c)=>'<svg class="ic" viewBox="0 0 24 24" style="fill:'+(c||'currentColor')+'"><path d="'+I[k]+'"/></svg>';
+I.grid='M3 3h8v8H3zm10 0h8v8h-8zM3 13h8v8H3zm10 0h8v8h-8z';
 const CT={sunny:'Sunny','clear-night':'Clear',cloudy:'Cloudy',partlycloudy:'Partly cloudy',rainy:'Rain',pouring:'Heavy rain',snowy:'Snow','snowy-rainy':'Sleet',fog:'Fog',hail:'Hail',lightning:'Thunderstorms','lightning-rainy':'Thunderstorms',windy:'Windy','windy-variant':'Windy',exceptional:'Alert'};
 
 let cfg={};try{cfg=JSON.parse(localStorage.hubCfg||'{}')}catch(e){}
@@ -672,7 +678,8 @@ const ids=d=>Object.keys(S).filter(i=>d.indexOf(dom(i))>-1&&vis(i)).sort((a,b)=>
 const displayRoom=()=>localDisplay()?.area||(cfg.areas.length===1?cfg.areas[0]:null);
 const roomLights=()=>{
   const area=displayRoom();
-  return area?ids(['light']).filter(id=>ent2area[id]===area&&!cfg.hidden.includes(id)):[];
+  return area?ids(['light']).filter(id=>ent2area[id]===area&&!cfg.hidden.includes(id)
+    &&!Array.isArray(S[id].attributes.entity_id)&&reg[id]?.platform!=='group'):[];
 };
 const part=(h=new Date().getHours())=>h<5?'night':h<12?'morning':h<19?'afternoon':h<22?'evening':'night';
 let alarmSource=null, ringingAlarm=null, echoTimerSupported=false;
@@ -763,6 +770,7 @@ function connect(){
         if(domain==='binary_sensor')showPrivacyNotice(d);
         if(domain==='switch'&&d.entity_id.endsWith('_screen_auto_brightness'))paintAutoBrightness();
         refreshRoomTile?.(d.entity_id);
+        refreshEntityDetails?.(d.entity_id);
         const securityPanel=$('#sb .security-panel');
         if(securityPanel&&['sensor','binary_sensor','lock','alarm_control_panel'].includes(domain))paintSecurity(securityPanel);
         if(domain==='sensor'||domain==='sun'){if(cfg.theme==='auto')updateTheme();return}
@@ -855,7 +863,7 @@ function build(){
   $('#cr').onclick=openSleepSounds;$('#cw').onclick=openWx;$('#cc').onclick=openCalendar;
   installEdgeBack($('#sheet'),closeSheet);installEdgeBack($('#wxo'),closeWx);installEdgeBack($('#drw'),closeDrw);installAllApps();
   $('#ast').onclick=assist;
-  const C=[['light','Lights','#e8a317'],['tv','Speakers & TVs','#2e7d32'],['cam','Cameras','#1a73e8'],['star','Routines','#7e57c2'],['bed','Rooms','#5f6368'],['temp','Thermostats','#ca623b'],['lock','Locks','#1a56db'],['security','Security','#7e57c2']];
+  const C=[['light','Lights','#e8a317'],['tv','Speakers & TVs','#2e7d32'],['cam','Cameras','#1a73e8'],['star','Routines','#7e57c2'],['bed','Rooms','#5f6368'],['temp','Thermostats','#ca623b'],['lock','Locks','#1a56db'],['security','Security','#7e57c2'],['grid','All','#5f6368']];
   $('#cats').innerHTML=C.map(c=>'<button class="cat" data-k="'+c[0]+'">'+ic(c[0],c[2])+c[1]+'</button>').join('');
   $('#cats').querySelectorAll('.cat').forEach(b=>b.onclick=()=>openCat(b.dataset.k));
   $('#lib .sb svg').outerHTML=ic('search','#5f6368');
@@ -1890,6 +1898,7 @@ function openSecurity(){
   });
 }
 function openCat(k){
+  if(k==='grid')return openAllEntities();
   if(k==='security')return openSecurity();
   if(k==='temp'){
     const climate=ids(['climate']).filter(id=>!cfg.hidden.includes(id)&&
@@ -1916,6 +1925,56 @@ function openCat(k){
   if(k==='cam')return openDeviceGrid('Cameras',makeCameraCards(ids(['camera']).filter(id=>!cfg.hidden.includes(id))));
   if(k==='star')return deviceSheet('Routines',ids(['scene','script']).map(i=>({ico:'star',col:'#7e57c2',name:nm(i),run:()=>call(dom(i),'turn_on',{entity_id:i})})));
   if(k==='bed')return openRooms();
+}
+let refreshEntityDetails;
+function openAllEntities(){
+  const entities=ids([...TD,'media_player']).filter(id=>!cfg.hidden.includes(id)&&okBS(id));
+  deviceSheet('All devices',entities.map(id=>({
+    ico:dom(id)==='media_player'?mediaDeviceKind(id):info(S[id]).ico,
+    name:nm(id),sub:aName(id),tap:()=>openEntityDetails(id)
+  })));
+}
+function openEntityDetails(id,returnToList=openAllEntities){
+  const domain=dom(id),layout=E('div','entity-details'),tabs=E('nav','entity-detail-tabs');
+  const controls=E('section','entity-detail-panel'),details=E('section','entity-detail-panel');
+  const state=E('strong'),controlTab=E('button','ob','Controls'),infoTab=E('button','ob','Information');
+  const action=E('button','ob'),feedback=E('small'),back=()=>openEntityDetails(id,returnToList);
+  feedback.setAttribute('role','status');
+  action.type='button';
+  const show=information=>{
+    controls.hidden=information;details.hidden=!information;
+    controlTab.setAttribute('aria-pressed',String(!information));
+    infoTab.setAttribute('aria-pressed',String(information));
+  };
+  controlTab.onclick=()=>show(false);infoTab.onclick=()=>show(true);
+  tabs.setAttribute('aria-label','Entity settings');tabs.append(controlTab,infoTab);
+  const area=E('p'),entity=E('p');
+  area.textContent=aName(id)||'No room assigned';entity.textContent=id;
+  details.append(area,entity);
+  const specialized={
+    light:['Open light controls',()=>lightSheet(id,back)],
+    climate:['Open thermostat',()=>climSheet(id,back)],
+    lock:['Open lock controls',()=>openLockDetails(id,back)],
+    camera:['Open live view',()=>openCamera(id,back)],
+    media_player:['Open media controls',()=>openMediaDevices([id],back)]
+  }[domain];
+  const toggle=['switch','fan','input_boolean','cover'].includes(domain);
+  if(specialized){action.textContent=specialized[0];action.onclick=specialized[1]}
+  else if(toggle)action.onclick=()=>{if(available(id))info(S[id]).go?.()};
+  else feedback.textContent='Read-only entity';
+  controls.append(state);
+  if(specialized||toggle)controls.append(action);
+  controls.append(feedback);layout.append(tabs,controls,details);
+  const paint=changed=>{
+    if(changed!==id)return;
+    const value=S[id]?.state||'unavailable';
+    state.textContent=cap(value.replace(/_/g,' '));
+    action.disabled=!available(id);
+    if(toggle)action.textContent=domain==='cover'?'Toggle cover':value==='on'?'Turn off':'Turn on';
+  };
+  show(false);
+  openSheet(nm(id),layout,()=>{refreshEntityDetails=undefined},returnToList);
+  refreshEntityDetails=paint;paint(id);
 }
 let refreshRoomTile;
 function openRooms(scrollTop=0){
@@ -2248,7 +2307,7 @@ function lightWheel(attributes,commit){
   input.onkeydown=event=>{if(event.key==='Enter'){event.preventDefault();input.blur()}};
   marker.setAttribute('aria-hidden','true');wheel.append(marker);panel.append(wheel,input);paint();return panel;
 }
-function lightSheet(i){
+function lightSheet(i,back){
   if(!available(i))return;
   const a=S[i].attributes,modes=a.supported_color_modes||[],body=E('div','light-controls');
   const nav=E('div','light-modes'),power=E('section','light-panel');
@@ -2279,9 +2338,9 @@ function lightSheet(i){
       panel.hidden=item!==button;item.setAttribute('aria-pressed',String(item===button));
     });
   }else {nav.hidden=true;body.style.gridTemplateColumns='minmax(0,1fr)'}
-  openSheet(nm(i),body)
+  openSheet(nm(i),body,undefined,back)
 }
-function climSheet(i){
+function climSheet(i,back){
   if(!available(i))return;
   const state=S[i],a=state.attributes,layout=E('div','light-controls'),nav=E('div','light-modes');
   const panel=E('section','light-panel climate-card'),dialHost=E('div','climate-dial-host');
@@ -2354,7 +2413,7 @@ function climSheet(i){
       choices.append(button);
     }
   }else {nav.hidden=true;layout.style.gridTemplateColumns='minmax(0,1fr)'}
-  openSheet(nm(i),layout)
+  openSheet(nm(i),layout,undefined,back)
 }
 
 /* ---------- home control tiles ---------- */
@@ -2372,14 +2431,15 @@ function info(s){const i=s.entity_id,d=dom(i),a=s.attributes,st=s.state,on=st===
   return{big:on?'On':'Off',ico:'power',cls:on?'ye':'',go:T}}
 function tileEl(i,returnToRoom){
   const t=info(S[i]),e=E('div','tile has-entity-text '+(t.cls||'')),name=nm(i),area=aName(i);
-  const top=E('div','tr'),icon=E(t.more?'button':'span',t.more?'tile-icon':'',ic(t.ico));
-  if(t.more){
+  const more=t.more||(dom(i)!=='camera'?()=>openEntityDetails(i,null):null);
+  const top=E('div','tr'),icon=E(more?'button':'span',more?'tile-icon':'',ic(t.ico));
+  if(more){
     icon.type='button';
     icon.setAttribute('aria-label','Open settings for '+name);
     icon.onclick=event=>{
       event.stopPropagation();
       const restore=returnToRoom?.();
-      t.more();
+      more();
       if(restore)sheetBack=restore;
     };
   }
