@@ -972,12 +972,13 @@ const calendarDate=value=>new Date(/^\d{4}-\d{2}-\d{2}$/.test(value)?value+'T00:
 const calendarTime=date=>date.toLocaleTimeString([], {hour:'numeric',minute:'2-digit'});
 
 let recentCalendarEvent;
-function openCalendarAdd(){
+const writableCalendars=()=>ids(['calendar']).filter(id=>(S[id].attributes.supported_features&1)&&
+  (!fullCalendars.length||fullCalendars.includes(id)));
+function openCalendarAdd(back){
   const form=E('form','calendar-add-form'),title=E('input'),date=E('input');
   const time=E('input'),timeLabel=E('label','','Time (24-hour)'),timedToggle=E('button','ob','Add a time');
   const status=E('small'),saveEvent=E('button','ob','Save event'),view=E('button','ob','Open calendar');
-  const calendars=ids(['calendar']).filter(id=>(S[id].attributes.supported_features&1)&&
-    (!fullCalendars.length||fullCalendars.includes(id)));
+  const calendars=writableCalendars();
   view.type='button';view.onclick=openCalendar;
   status.setAttribute('role','status');title.required=true;title.maxLength=200;date.type='date';date.required=true;
   time.placeholder='HH:MM';time.pattern='([01][0-9]|2[0-3]):[0-5][0-9]';time.maxLength=5;
@@ -1033,7 +1034,7 @@ function openCalendarAdd(){
     if(cur===0)drawDay();
     if(form.isConnected)openCalendar();
   };
-  openSheet('Add an event',form);
+  openSheet('Add an event',form,undefined,typeof back==='function'?back:undefined);
 }
 function openCalendar(){
   const calendars=ids(['calendar']),panel=E('div'),options=E('div','calendar-options'),views=E('div','calendar-views'),
@@ -1054,6 +1055,7 @@ function openCalendar(){
     render();
   }
   toolbar.append(button('Previous',()=>navigate(-1)),period,button('Next',()=>navigate(1)),button('Today',()=>{anchor=today;render()}));
+  if(writableCalendars().length)toolbar.append(button('Add an event',()=>openCalendarAdd(openCalendar)));
   function showOptions(open){
     options.hidden=!open;
     gear.setAttribute('aria-expanded',String(open));
