@@ -753,6 +753,7 @@ function swipe(el,h){let x,y,t;
 /* ---------- setup + connection ---------- */
 const connectionStatus=$('#connection-status');
 let cameraEntities=[],activeCamera,defaultMusicAssistantUrl='';
+window.addEventListener?.('pagehide',()=>activeCamera?.disconnect());
 connect();
 
 const send=(o,full=false)=>new Promise(resolve=>{
@@ -2321,7 +2322,16 @@ async function openCamera(id,back){
   };
   const disconnect=message=>{
     if(closed)return;
-    closed=true;clearTimeout(timeout);stopMic();peer?.close();video.srcObject=null;
+    closed=true;clearTimeout(timeout);stopMic();
+    if(peer){
+      peer.ontrack=null;
+      peer.onicecandidate=null;
+      peer.onconnectionstatechange=null;
+      peer.close();
+    }
+    stream?.getTracks().forEach(track=>{track.stop();stream.removeTrack(track)});
+    outgoing.length=0;incoming.length=0;
+    video.onplaying=null;video.onwaiting=null;video.srcObject=null;
     live.hidden=true;
     mute.disabled=true;talk.disabled=true;
     if(activeCamera===session){
@@ -2398,7 +2408,9 @@ async function openCamera(id,back){
       if(!candidate||closed)return;
       if(sessionId)sendCandidate(candidate.toJSON());else outgoing.push(candidate.toJSON());
     };
-    await peer.setLocalDescription(await peer.createOffer());
+    const description=await peer.createOffer();
+    if(closed)return;
+    await peer.setLocalDescription(description);
     if(closed)return;
     const offer={type:'camera/webrtc/offer',entity_id:id,offer:peer.localDescription.sdp};
     const pending=send(offer,true);session.id=offer.id;
