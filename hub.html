@@ -72,6 +72,7 @@ small{font-size:.85rem;color:var(--sub)}
 #cc{gap:clamp(3px,1.5vmin,10px);text-align:left}
 .calendar-add-form{display:grid;gap:12px;max-width:34rem;margin:auto}
 .calendar-add-form label{display:grid;gap:4px}
+.calendar-add-form label[hidden]{display:none}
 .calendar-add-form input{font:inherit;color:inherit;background:var(--card);border:1px solid currentColor;border-radius:8px;padding:8px}
 .calendar-add-form .ob[aria-pressed=true]{background:var(--bl);color:white}
 .light-controls{display:grid;grid-template-columns:minmax(8rem,1fr) minmax(0,3fr);gap:1rem;max-width:52rem;margin:auto}
@@ -973,11 +974,23 @@ const calendarTime=date=>date.toLocaleTimeString([], {hour:'numeric',minute:'2-d
 let recentCalendarEvent;
 function openCalendarAdd(){
   const form=E('form','calendar-add-form'),title=E('input'),date=E('input');
+  const time=E('input'),timeLabel=E('label','','Time (24-hour)'),timedToggle=E('button','ob','Add a time');
   const status=E('small'),saveEvent=E('button','ob','Save event'),view=E('button','ob','Open calendar');
   const calendars=ids(['calendar']).filter(id=>(S[id].attributes.supported_features&1)&&
     (!fullCalendars.length||fullCalendars.includes(id)));
   view.type='button';view.onclick=openCalendar;
   status.setAttribute('role','status');title.required=true;title.maxLength=200;date.type='date';date.required=true;
+  time.placeholder='HH:MM';time.pattern='([01][0-9]|2[0-3]):[0-5][0-9]';time.maxLength=5;
+  timeLabel.append(time);timeLabel.hidden=true;
+  timedToggle.type='button';timedToggle.setAttribute('aria-pressed','false');
+  timedToggle.onclick=()=>{
+    const timed=timeLabel.hidden;
+    timeLabel.hidden=!timed;time.required=timed;time.disabled=!timed;
+    timedToggle.setAttribute('aria-pressed',String(timed));
+    timedToggle.textContent=timed?'Make all-day':'Add a time';
+    if(timed)time.focus();
+  };
+  time.disabled=true;
   const dateValue=d=>[d.getFullYear(),d.getMonth()+1,d.getDate()].map(n=>String(n).padStart(2,'0')).join('-');
   date.value=dateValue(new Date());
   let selected=calendars.includes(cfg.calendar)?cfg.calendar:calendars[0];
@@ -994,22 +1007,29 @@ function openCalendarAdd(){
       choices.append(button);
     }
     form.append(E('div','','Calendar'),choices);
-    for(const [caption,input] of [['Event title',title],['All-day date',date]]){
+    for(const [caption,input] of [['Event title',title],['Date',date]]){
       const label=E('label','',caption);label.append(input);form.append(label);
     }
-    form.append(saveEvent);
+    form.append(timedToggle,timeLabel,saveEvent);
   }else status.textContent='No connected calendar supports adding events from this hub.';
   form.append(view,status);
   form.onsubmit=async event=>{
     event.preventDefault();
     const summary=title.value.trim(),id=selected,start=date.value;
     if(!summary||!start||!calendars.includes(id)){status.textContent='Enter an event title and date.';return}
+    const timed=!timeLabel.hidden;
+    const eventStart=calendarDate(timed?start+'T'+time.value:start);
+    if(!Number.isFinite(eventStart.getTime())){status.textContent='Enter a valid date and time.';return}
+    const dates=timed?{
+      start_date_time:eventStart.toISOString(),
+      end_date_time:new Date(eventStart.getTime()+30*60000).toISOString()
+    }:{start_date:start,end_date:dateValue(shiftDate(eventStart,1))};
     saveEvent.disabled=true;status.textContent='Saving…';
     const result=await send({type:'call_service',domain:'calendar',service:'create_event',
-      service_data:{entity_id:id,summary,start_date:start,end_date:dateValue(shiftDate(calendarDate(start),1))}},true);
+      service_data:{entity_id:id,summary,...dates}},true);
     saveEvent.disabled=false;
     if(!result?.success){status.textContent='Could not save the event. Check the calendar and try again.';return}
-    recentCalendarEvent={id,message:summary,date:calendarDate(start),all_day:true};
+    recentCalendarEvent={id,message:summary,date:eventStart,all_day:!timed};
     if(cur===0)drawDay();
     if(form.isConnected)openCalendar();
   };

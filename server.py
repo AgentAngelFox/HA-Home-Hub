@@ -340,7 +340,10 @@ def allowed(message, caller=None):
         data = message.get("service_data")
         if (service != "create_event" or message.get("return_response") is True
                 or not isinstance(data, dict)
-                or data.keys() != {"entity_id", "summary", "start_date", "end_date"}):
+                or data.keys() not in (
+                    {"entity_id", "summary", "start_date", "end_date"},
+                    {"entity_id", "summary", "start_date_time", "end_date_time"},
+                )):
             return False
         entity, summary = data["entity_id"], data["summary"]
         if (not isinstance(entity, str) or not valid_targets(entity, {"calendar"})
@@ -348,6 +351,13 @@ def allowed(message, caller=None):
                 or not isinstance(summary, str) or not 1 <= len(summary.strip()) <= 200):
             return False
         try:
+            if "start_date_time" in data:
+                start, end = data["start_date_time"], data["end_date_time"]
+                if not all(isinstance(value, str) and 1 <= len(value) <= 40 for value in (start, end)):
+                    return False
+                start, end = datetime.fromisoformat(start), datetime.fromisoformat(end)
+                return (start.utcoffset() is not None and end.utcoffset() is not None
+                        and timedelta(0) < end - start <= timedelta(days=1))
             start, end = data["start_date"], data["end_date"]
             return (all(isinstance(value, str) and re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", value)
                         for value in (start, end))
