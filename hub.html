@@ -661,7 +661,6 @@ I.calendar='M6 2h2v3h8V2h2v3h3v17H3V5h3zm-1 9v9h14v-9zm3 3h3v3H8z';
 I.speaker='M6 2h12a2 2 0 0 1 2 2v16a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2zm0 2v16h12V4zm6 1a2 2 0 1 1 0 4 2 2 0 0 1 0-4zm0 5a4 4 0 1 1 0 8 4 4 0 0 1 0-8zm0 2a2 2 0 1 0 0 4 2 2 0 0 0 0-4z';
 I.display='M4 3h16a2 2 0 0 1 2 2v11a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2zm0 2v11h16V5zm2 15h12l2 2H4zm3-10h2v2H9zm4 0h2v2h-2z';
 const ic=(k,c)=>'<svg class="ic" viewBox="0 0 24 24" style="fill:'+(c||'currentColor')+'"><path d="'+I[k]+'"/></svg>';
-I.grid='M3 3h8v8H3zm10 0h8v8h-8zM3 13h8v8H3zm10 0h8v8h-8z';
 const CT={sunny:'Sunny','clear-night':'Clear',cloudy:'Cloudy',partlycloudy:'Partly cloudy',rainy:'Rain',pouring:'Heavy rain',snowy:'Snow','snowy-rainy':'Sleet',fog:'Fog',hail:'Hail',lightning:'Thunderstorms','lightning-rainy':'Thunderstorms',windy:'Windy','windy-variant':'Windy',exceptional:'Alert'};
 
 let cfg={};try{cfg=JSON.parse(localStorage.hubCfg||'{}')}catch(e){}
@@ -894,7 +893,7 @@ function build(){
   $('#cr').onclick=openSleepSounds;$('#cw').onclick=openWx;$('#cc').onclick=openCalendar;
   installEdgeBack($('#sheet'),closeSheet);installEdgeBack($('#wxo'),closeWx);installEdgeBack($('#drw'),closeDrw);installAllApps();
   $('#ast').onclick=assist;
-  const C=[['light','Lights','#e8a317'],['tv','Speakers & TVs','#2e7d32'],['cam','Cameras','#1a73e8'],['star','Routines','#7e57c2'],['bed','Rooms','#5f6368'],['temp','Thermostats','#ca623b'],['lock','Locks','#1a56db'],['security','Security','#7e57c2'],['grid','All','#5f6368']];
+  const C=[['light','Lights','#e8a317'],['tv','Speakers & TVs','#2e7d32'],['cam','Cameras','#1a73e8'],['star','Routines','#7e57c2'],['bed','Rooms','#5f6368'],['temp','Thermostats','#ca623b'],['lock','Locks','#1a56db'],['security','Security','#7e57c2']];
   $('#cats').innerHTML=C.map(c=>'<button class="cat" data-k="'+c[0]+'">'+ic(c[0],c[2])+c[1]+'</button>').join('');
   $('#cats').querySelectorAll('.cat').forEach(b=>b.onclick=()=>openCat(b.dataset.k));
   $('#lib .sb svg').outerHTML=ic('search','#5f6368');
@@ -2062,7 +2061,6 @@ function openSecurity(){
   });
 }
 function openCat(k){
-  if(k==='grid')return openAllEntities();
   if(k==='security')return openSecurity();
   if(k==='temp'){
     const climate=ids(['climate']).filter(id=>!cfg.hidden.includes(id)&&
@@ -2091,14 +2089,7 @@ function openCat(k){
   if(k==='bed')return openRooms();
 }
 let refreshEntityDetails;
-function openAllEntities(){
-  const entities=ids([...TD,'media_player']).filter(id=>!cfg.hidden.includes(id)&&okBS(id));
-  deviceSheet('All devices',entities.map(id=>({
-    ico:dom(id)==='media_player'?mediaDeviceKind(id):info(S[id]).ico,
-    name:nm(id),sub:aName(id),tap:()=>openEntityDetails(id)
-  })));
-}
-function openEntityDetails(id,returnToList=openAllEntities){
+function openEntityDetails(id,returnToList){
   const domain=dom(id),layout=E('div','entity-details'),tabs=E('nav','entity-detail-tabs');
   const controls=E('section','entity-detail-panel'),details=E('section','entity-detail-panel');
   const state=E('strong'),controlTab=E('button','ob','Controls'),infoTab=E('button','ob','Information');
