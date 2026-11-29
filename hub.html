@@ -87,7 +87,9 @@ small{font-size:.85rem;color:var(--sub)}
 .security-status,.security-access{border-radius:1.5rem;padding:clamp(1rem,4vmin,2.5rem);display:grid;align-content:center;justify-items:start;gap:.8rem;min-height:0}
 .security-status{background:var(--tint);min-height:min(23rem,54vh)}
 .security-status .ic{width:3.5rem;height:3.5rem;fill:var(--bl)}
-.security-status strong{font-size:clamp(1.8rem,5vmin,3.5rem);font-weight:500;line-height:1.05}
+.security-status,.security-access{container-type:inline-size;grid-template-columns:minmax(0,1fr)}
+.security-status strong{font-size:clamp(1.25rem,4vmin,3.5rem);font-size:clamp(1.25rem,10cqi,3.5rem);font-weight:500;line-height:1.12}
+.security-panel :is(strong,span,h2,p,small,button){max-width:100%;overflow-wrap:anywhere}
 .security-status[data-state="triggered"]{background:#82283d;color:white}
 .security-status[data-state="triggered"] .ic{fill:white}
 .security-access{background:var(--card)}
@@ -107,6 +109,8 @@ small{font-size:.85rem;color:var(--sub)}
 .security-panel .security-access{align-content:start;border:1px solid var(--tint)}
 .security-panel .security-health{position:static;max-height:none;overflow:visible;box-shadow:none;border:1px solid var(--tint)}
 .security-panel .security-actions button,.security-panel .security-keypad button{min-height:44px}
+.security-panel .security-actions button,.security-panel .security-keypad button{padding-inline:.35rem;white-space:normal}
+.security-panel .security-actions button{font-size:clamp(.875rem,6cqi,1rem);line-height:1.15}
 .security-panel .security-actions .security-disarm{grid-column:1/-1}
 .security-panel .security-actions button[data-current]{background:var(--tint);color:var(--tx)}
 .security-pin{display:grid;gap:.65rem;width:100%}
