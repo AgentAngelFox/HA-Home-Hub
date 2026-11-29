@@ -584,6 +584,11 @@ input[type=range]{width:100%;height:2rem;accent-color:#f9ab00}
   border:1px solid var(--sub);border-radius:.85rem;background:var(--card);color:var(--txt);
   box-shadow:0 .2rem .8rem #0003;text-align:center;pointer-events:none}
 #privacy-notice[hidden]{display:none}
+#reminder-notice{position:fixed;z-index:999;inset:4rem 1.2rem auto;margin-inline:auto;max-width:34rem;padding:1rem}
+#reminder-notice[hidden]{display:none}
+#reminder-notice strong,.reminder-list strong{display:block;overflow-wrap:anywhere}
+.reminder-list{display:grid;gap:.75rem;max-width:40rem;margin:auto}
+.reminder-list article{padding:1rem}
 #privacy-notice .privacy-icon{display:grid;place-items:center;position:relative}
 #privacy-notice[data-off=true] .privacy-icon::after{content:'';position:absolute;width:1.4rem;height:2px;
   background:currentColor;transform:rotate(45deg)}
@@ -591,6 +596,7 @@ input[type=range]{width:100%;height:2rem;accent-color:#f9ab00}
 </head>
 <body>
 <div id="privacy-notice" role="status" hidden></div>
+<aside id="reminder-notice" class="card" aria-label="Reminder" hidden></aside>
 <header id="top">
   <button id="ast" aria-label="Assistant"><i style="background:#4285f4"></i><i style="background:#ea4335"></i><i style="background:#fbbc04"></i><i style="background:#34a853"></i></button>
   <nav id="tabs"></nav>
@@ -972,6 +978,118 @@ const calendarDate=value=>new Date(/^\d{4}-\d{2}-\d{2}$/.test(value)?value+'T00:
 const calendarTime=date=>date.toLocaleTimeString([], {hour:'numeric',minute:'2-digit'});
 
 let recentCalendarEvent;
+const reminderStorageKey='lanovoReminders';
+let reminders=[];
+try{
+  const saved=JSON.parse(localStorage[reminderStorageKey]||'[]');
+  if(Array.isArray(saved))reminders=saved.filter(item=>typeof item?.id==='string'&&
+    typeof item.title==='string'&&Number.isFinite(item.due)).slice(0,100);
+}catch{}
+function storeReminders(items){
+  try{localStorage[reminderStorageKey]=JSON.stringify(items)}
+  catch{return false}
+  reminders=items;return true;
+}
+function saveReminder(title,due,id){
+  if(!title||title.length>200||!Number.isFinite(due)||due<=Date.now())return false;
+  const remaining=reminders.filter(item=>item.id!==id);
+  if(remaining.length>=100)return false;
+  return storeReminders([...remaining,{id:id||Date.now()+'-'+Math.random(),title,due}]);
+}
+function removeReminder(id){
+  if(!storeReminders(reminders.filter(item=>item.id!==id)))return false;
+  paintReminderNotice();
+  return true;
+}
+function paintReminderNotice(){
+  const notice=$('#reminder-notice');
+  const next=reminders.filter(item=>item.announced).sort((a,b)=>a.due-b.due)[0];
+  notice.hidden=!next;
+  if(!next){notice.replaceChildren();return}
+  const message=E('strong'),dismiss=E('button','ob','Dismiss');
+  message.textContent=next.title;message.setAttribute('role','status');
+  dismiss.type='button';dismiss.onclick=()=>removeReminder(next.id);
+  notice.replaceChildren(message,dismiss);
+}
+async function announceReminder(title){
+  const message='Reminder: '+title;
+  if(alarmSource){
+    try{
+      const result=await fetch('/api/weather-audio',{method:'POST',headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({message})});
+      if(result.status===204)return;
+      await result.body?.cancel();
+    }catch{}
+  }
+  if(window.speechSynthesis)window.speechSynthesis.speak(new SpeechSynthesisUtterance(message));
+}
+function checkReminders(now=Date.now()){
+  const due=reminders.filter(item=>!item.announced&&item.due<=now).sort((a,b)=>a.due-b.due);
+  if(!due.length)return;
+  const next=due[0];
+  if(!storeReminders(reminders.map(item=>item===next?{...item,announced:true}:item)))return;
+  paintReminderNotice();
+  announceReminder(next.title);
+}
+function openReminders(){
+  const list=E('div','reminder-list'),add=E('button','ob','Add reminder');
+  add.type='button';add.onclick=()=>openReminderEditor();
+  list.append(add);
+  if(!reminders.length)list.append(E('p','','No reminders on this display.'));
+  for(const item of [...reminders].sort((a,b)=>a.due-b.due)){
+    const row=E('article','card'),title=E('strong'),date=E('p'),actions=E('div','qs');
+    title.textContent=item.title;
+    date.textContent=(item.announced?'Due · ':'')+new Date(item.due).toLocaleString();
+    const edit=E('button','ob','Edit'),remove=E('button','ob',item.announced?'Dismiss':'Delete');
+    edit.type=remove.type='button';edit.onclick=()=>openReminderEditor(item);
+    remove.onclick=()=>{
+      if(removeReminder(item.id))openReminders();
+      else date.textContent='Could not save the change.';
+    };
+    actions.append(edit,remove);row.append(title,date,actions);list.append(row);
+  }
+  openSheet('Reminders',list);
+}
+function openReminderEditor(item){
+  const form=E('form','calendar-add-form'),title=E('input'),date=E('input'),time=E('input');
+  const status=E('small'),saveButton=E('button','ob','Save reminder');
+  title.required=true;title.maxLength=200;title.value=item?.title||'';
+  date.type='date';date.required=true;
+  const when=new Date(item?.due||Date.now()+3600000);
+  const two=value=>String(value).padStart(2,'0');
+  date.value=[when.getFullYear(),two(when.getMonth()+1),two(when.getDate())].join('-');
+  time.placeholder='HH:MM';time.value=two(when.getHours())+':'+two(when.getMinutes());
+  time.pattern='([01][0-9]|2[0-3]):[0-5][0-9]';time.required=true;time.maxLength=5;
+  status.setAttribute('role','status');
+  for(const [caption,input] of [['Reminder',title],['Date',date],['Time (24-hour)',time]]){
+    const label=E('label','',caption);label.append(input);form.append(label);
+  }
+  form.append(saveButton,status);
+  form.onsubmit=event=>{
+    event.preventDefault();
+    if(!saveReminder(title.value.trim(),new Date(date.value+'T'+time.value).getTime(),item?.id)){
+      status.textContent='Could not save. Check that the reminder has a title and a future time.';return;
+    }
+    paintReminderNotice();openReminders();
+  };
+  openSheet(item?'Edit reminder':'Add reminder',form,undefined,openReminders);
+}
+function browserReminder(text){
+  const match=/^remind me (today |tomorrow )?at ([01]?[0-9]|2[0-3])(?::([0-5][0-9]))?\s*([ap]\.?m\.?)? to (.+)$/i.exec(text);
+  if(!match)return '';
+  const [,day,hour,minute,period,title]=match,now=new Date(),due=new Date(now);
+  let hours=Number(hour);
+  if(period){
+    if(hours<1||hours>12)return '';
+    hours=hours%12+(period.toLowerCase().startsWith('p')?12:0);
+  }
+  due.setHours(hours,Number(minute||0),0,0);
+  if(day?.trim().toLowerCase()==='tomorrow'||(!day&&due<=now))due.setDate(due.getDate()+1);
+  return saveReminder(title.trim(),due.getTime())?'Reminder set for '+due.toLocaleString()+'.':'Could not set the reminder. Check the time.';
+}
+if(reminders.some(item=>item.announced))paintReminderNotice();
+setInterval(checkReminders,1000);
+document.addEventListener('visibilitychange',()=>{if(!document.hidden)checkReminders()});
 const writableCalendars=()=>ids(['calendar']).filter(id=>(S[id].attributes.supported_features&1)&&
   (!fullCalendars.length||fullCalendars.includes(id)));
 function openCalendarAdd(back){
@@ -2706,7 +2824,8 @@ function assist(){
     status.textContent='Thinking…';bub(t,1);inp.value='';
     try{
       const [r]=await Promise.all([
-        send({type:'conversation/process',text:t,language:'en',conversation_id:cid}),
+        (()=>{const reminder=browserReminder(t);return reminder?{response:{speech:{plain:{speech:reminder}}},conversation_id:cid}:
+          send({type:'conversation/process',text:t,language:'en',conversation_id:cid})})(),
         accepted?playCue('accepted'):undefined
       ]);
       if(closed)return;
@@ -3061,7 +3180,7 @@ function appTiles(full){
   grid.setAttribute('role','group');grid.setAttribute('aria-label','Apps');
   const apps=[['clock','Alarm',openAlarms],['hourglass','Timer',openTimer],['star','Settings',openSettingsMenu],
     ['security','Security',openSecurity],['calendar','Calendar',openCalendar],['weather','Weather',openWx]];
-  if(full)apps.push(['mic','Intercom',()=>intercom()],['music','Music Assistant',openMusicAssistant]);
+  if(full)apps.push(['mic','Intercom',()=>intercom()],['music','Music Assistant',openMusicAssistant],['clock','Reminders',openReminders]);
   for(const [icon,label,open] of apps){
     const button=E('button','app-tile');button.innerHTML=ic(icon);button.append(E('strong','',label));
     button.onclick=()=>{
