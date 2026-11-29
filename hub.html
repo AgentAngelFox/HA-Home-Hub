@@ -534,7 +534,9 @@ input[type=range]{width:100%;height:2rem;accent-color:#f9ab00}
 .routine-card{text-align:left;align-items:flex-start}
 .device-card{position:relative}
 .device-primary{position:absolute;inset:0;width:100%;height:100%;border-radius:inherit}
-.device-card .device-card-open{position:relative;width:max-content;min-width:44px;min-height:44px;flex:none;z-index:1;gap:.5rem;align-items:center}
+.device-card .device-card-open{position:relative;width:100%;min-width:44px;min-height:44px;flex:none;z-index:1;gap:.5rem;align-items:center;justify-content:space-between;padding:0 .2rem}
+.device-card.has-primary .device-card-open,.lock-card .device-card-open{pointer-events:none}
+.device-card.has-primary .device-card-open>*,.lock-card .device-card-open>*{pointer-events:auto}
 .device-card-open:focus-visible,.device-primary:focus-visible{outline:2px solid var(--bl);outline-offset:-2px}
 .lock-card .device-card-open{width:100%;justify-content:space-between}
 .lock-card .device-card-label{pointer-events:none}
@@ -549,8 +551,9 @@ input[type=range]{width:100%;height:2rem;accent-color:#f9ab00}
 .lock-detail-controls button{min-height:44px}
 .lock-detail-info p:empty{display:none}
 @media(max-width:480px){.lock-detail{grid-template-columns:minmax(0,1fr)}}
-.device-card-label{display:grid;gap:.25rem}
-.device-card-label strong{font-size:1.08rem;font-weight:550}
+.device-card-label{display:grid;min-width:0;gap:.15rem;padding:0 .2rem .32rem}
+.device-card-label strong{font-size:clamp(1rem,2.2vw,1.5rem);font-weight:550;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.device-card-label small{min-width:0;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;overflow-wrap:anywhere;line-height:1.2}
 .device-card-actions{display:flex;gap:.3rem;flex-wrap:wrap}
 .device-card-actions .ob{padding:.3rem .45rem;text-align:center}
 .device-card button:focus-visible,.device-grid:focus-visible{outline:2px solid var(--bl);outline-offset:-2px}
@@ -778,6 +781,7 @@ function connect(){
         if(domain==='select'||domain==='switch')refreshAmbientSetting?.(d.entity_id);
         refreshRoomTile?.(d.entity_id);
         refreshEntityDetails?.(d.entity_id);
+        refreshDeviceCard?.(d.entity_id);
         const securityPanel=$('#sb .security-panel');
         if(securityPanel&&['sensor','binary_sensor','lock','alarm_control_panel'].includes(domain))paintSecurity(securityPanel);
         if(domain==='sensor'||domain==='sun'){if(cfg.theme==='auto')updateTheme();return}
@@ -1890,16 +1894,23 @@ function openDeviceGrid(title,cards,back,cleanup){
   openSheet(title,grid,()=>{observer.disconnect();search.remove();cleanup?.()},back);
   $('#sh').append(search);filter();observer.observe(grid);
 }
+let refreshDeviceCard;
 function deviceSheet(title,rows){
   const show=()=>deviceSheet(title,rows);
+  const updates=new Map();
   const cards=rows.map(row=>{
     const card=row.run?E('button','card device-card routine-card'):E('article','card device-card');
     if(row.run){card.type='button';card.onclick=row.run}
-    const label=E('div','device-card-label'),name=E('strong'),detail=E('small');
-    name.textContent=row.name;detail.textContent=row.sub||'';
-    label.append(name);if(row.sub)label.append(detail);
-    if(title==='Locks'&&row.sub==='Locked')card.classList.add('is-locked');
+    const label=E('div','device-card-label'),name=E(row.id?'small':'strong');
+    name.textContent=row.name;label.title=row.name;
+    if(row.id){
+      const state=E('strong');
+      const paint=()=>{state.textContent=available(row.id)?info(S[row.id]).big:'Offline'};
+      updates.set(row.id,paint);paint();label.append(state);
+    }
+    label.append(name);
     if(row.primary){
+      card.classList.add('has-primary');
       const primary=E('button','device-primary');primary.type='button';
       primary.setAttribute('aria-label',row.primaryLabel||row.name);primary.onclick=row.primary;card.append(primary);
     }
@@ -1921,7 +1932,8 @@ function deviceSheet(title,rows){
     }
     return card;
   });
-  openDeviceGrid(title,cards);
+  openDeviceGrid(title,cards,undefined,()=>{refreshDeviceCard=undefined});
+  refreshDeviceCard=id=>updates.get(id)?.();
 }
 function listSheet(title,rows){
   const b=E('div',null,'<div class="sb">'+ic('search','#5f6368')+'<input placeholder="Search devices"></div><div class="lst"></div>'),L=b.querySelector('.lst'),q=b.querySelector('input');
@@ -2067,7 +2079,7 @@ function openCat(k){
       (ent2area[id]||Number.isFinite(S[id].attributes.current_temperature)));
     if(!climate.length)return openSheet('Thermostats',E('p',null,'No thermostats are available.'));
     return deviceSheet('Thermostats',climate.map(id=>({
-      ico:'temp',name:nm(id),sub:[degree(S[id].attributes.current_temperature),aName(id)].filter(Boolean).join(' · '),
+      id,ico:'temp',name:nm(id),
       tap:()=>climSheet(id)
     })));
   }
@@ -2076,7 +2088,7 @@ function openCat(k){
     if(!lights.length)return openSheet('Lights',E('p','',displayRoom()?
       'No lights are available in this room.':'Assign a room to this display to see its lights.'));
     return deviceSheet('Lights',lights.map(id=>({
-      ico:'light',col:'#e8a317',name:nm(id),sub:aName(id)||'Unassigned',
+      id,ico:'light',col:'#e8a317',name:nm(id),
       primaryLabel:'Toggle '+nm(id),
       primary:()=>{if(available(id))call('light',S[id].state==='on'?'turn_off':'turn_on',{entity_id:id})},
       tap:()=>lightSheet(id)
@@ -2262,11 +2274,12 @@ function openLocks(){
 function makeCameraCards(cameras,back=()=>openCat('cam')){
   return cameras.map(id=>{
     const card=E('button','card device-card camera-card'),label=E('div','device-card-label');
-    const name=E('strong'),area=E('small');card.innerHTML=ic('cam');
-    name.textContent=nm(id);area.textContent=aName(id);
+    const name=E('small'),state=E('strong');card.innerHTML=ic('cam');
+    name.textContent=nm(id);label.title=nm(id);
+    state.textContent=cap(S[id].state.replace(/_/g,' '));
     card.type='button';card.onclick=()=>openCamera(id,back);
     card.setAttribute('aria-label','View '+nm(id));
-    label.append(name,area);card.append(label);return card;
+    label.append(state,name);card.append(label);return card;
   });
 }
 async function openCamera(id,back){
@@ -2600,10 +2613,10 @@ function tileEl(i,returnToRoom){
   }
   top.append(icon);
   const body=E(t.go?'button':'div','tile-body');
-  const label=E('span','tn'),state=E('span','tb'),roomLabel=E('small','tile-room');
-  label.textContent=name;state.textContent=t.big;roomLabel.textContent=area;
+  const label=E('span','tn'),state=E('span','tb');
+  label.textContent=name;state.textContent=t.big;
   body.title=[name,t.big,area].filter(Boolean).join(' · ');
-  body.append(state,label,roomLabel);
+  body.append(state,label);
   if(t.go){
     body.type='button';
     if(dom(i)==='lock'){
