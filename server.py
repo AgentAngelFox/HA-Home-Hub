@@ -313,6 +313,19 @@ def allowed(message, caller=None):
                 and bool(re.fullmatch(r"number\." + re.escape(caller)
                     + r"_(?:screen_brightness|playback_(?:main|media|voice|alerts|feedback)_volume)", entity))
                 and type(value) in (int, float) and 0 <= value <= 100)
+    if domain == "select":
+        data = message.get("service_data")
+        return (bool(caller) and service == "select_option"
+                and isinstance(data, dict) and data.keys() == {"entity_id", "option"}
+                and data["entity_id"] in (
+                    f"select.{caller}_screen_idle_screen_after",
+                    f"select.{caller}_screen_night_mode",
+                    f"select.{caller}_screen_night_mode_after",
+                    f"select.{caller}_screen_screen_saver_next_photo_every",
+                    f"select.{caller}_screen_screen_saver_photo_fit",
+                    f"select.{caller}_screen_screen_saver_photo_transition",
+                )
+                and isinstance(data["option"], str) and 1 <= len(data["option"]) <= 80)
     if domain == "switch":
         data = message.get("service_data")
         return (bool(caller) and service in ("turn_on", "turn_off")
@@ -579,7 +592,7 @@ async def socket(request):
                             await upstream.send_json(command)
                             continue
                     if (isinstance(command, dict) and command.get("type") == "call_service"
-                            and command.get("domain") in ("esphome", "number", "switch")):
+                            and command.get("domain") in ("esphome", "number", "switch", "select")):
                         caller = await discover_intercom_source(session, request.remote)
                     if allowed(command, caller):
                         await upstream.send_json(command)

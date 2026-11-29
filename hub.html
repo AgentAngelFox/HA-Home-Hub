@@ -769,6 +769,7 @@ function connect(){
         if(domain==='lock')refreshLockView?.(d.entity_id);
         if(domain==='binary_sensor')showPrivacyNotice(d);
         if(domain==='switch'&&d.entity_id.endsWith('_screen_auto_brightness'))paintAutoBrightness();
+        if(domain==='select')refreshAmbientSetting?.(d.entity_id);
         refreshRoomTile?.(d.entity_id);
         refreshEntityDetails?.(d.entity_id);
         const securityPanel=$('#sb .security-panel');
@@ -832,7 +833,15 @@ async function init(){
 }
 let rt;const rr=()=>{clearTimeout(rt);rt=setTimeout(drawAll,250)};
 const stateDomains=new Set(['weather','light','lock','calendar','media_player','cover','climate','switch','fan','input_boolean','binary_sensor','camera','scene','script','tts','assist_satellite','sun','alarm_control_panel']);
-const relevant=(id,state)=>stateDomains.has(dom(id))||((dom(id)==='sensor'&&(['illuminance','battery'].includes(state?.attributes.device_class)||/_(?:ssid|wifi_signal|ip_address)$/.test(id)))||(dom(id)==='number'&&/_(?:screen_brightness|playback_(?:main|media|voice|alerts|feedback)_volume)$/.test(id)));
+const ambientSettings=[
+  ['Start screen saver after','screen_idle_screen_after'],
+  ['Low-light behavior','screen_night_mode'],
+  ['Start night mode after','screen_night_mode_after'],
+  ['Next photo after','screen_screen_saver_next_photo_every'],
+  ['Photo fit','screen_screen_saver_photo_fit'],
+  ['Photo transition','screen_screen_saver_photo_transition']
+];
+const relevant=(id,state)=>stateDomains.has(dom(id))||((dom(id)==='sensor'&&(['illuminance','battery'].includes(state?.attributes.device_class)||/_(?:ssid|wifi_signal|ip_address)$/.test(id)))||(dom(id)==='number'&&/_(?:screen_brightness|playback_(?:main|media|voice|alerts|feedback)_volume)$/.test(id)))||(dom(id)==='select'&&ambientSettings.some(([,suffix])=>id.endsWith('_'+suffix)));
 const compactState=s=>({entity_id:s.entity_id,state:s.state,attributes:s.attributes});
 function drawAll(){
   if(cur===0)drawDay();
@@ -2879,6 +2888,41 @@ function openDisplaySettings(){
   if(!addDisplaySlider(screen,'Brightness','screen_brightness'))screen.append(E('small','','Available from a compatible display.'));
   body.append(screen);openSettingsApp('Display',body);paintAutoBrightness();
 }
+let refreshAmbientSetting;
+function openAmbientSettings(){
+  const panel=E('div','settings-app'),updates=new Map();
+  for(const [label,suffix] of ambientSettings){
+    const id=displaySetting(suffix,'select');
+    if(id!=='select.'+alarmSource+'_'+suffix)continue;
+    const options=S[id].attributes.options;
+    if(!Array.isArray(options)||!options.length)continue;
+    const section=settingSection(label),choices=E('div','qs'),status=E('small');
+    status.setAttribute('role','status');
+    let pending=false;
+    const buttons=options.map(option=>{
+      const button=E('button','ob');button.type='button';button.textContent=option;
+      button.onclick=async()=>{
+        if(pending||!available(id)||S[id].state===option)return;
+        pending=true;status.textContent='Saving…';paint();
+        const result=await send({type:'call_service',domain:'select',service:'select_option',
+          service_data:{entity_id:id,option}},true);
+        pending=false;paint();
+        status.textContent=result?.success?'':'Could not save this setting.';
+      };
+      choices.append(button);
+      return {button,option};
+    });
+    const paint=()=>buttons.forEach(({button,option})=>{
+      button.disabled=pending||!available(id);
+      button.setAttribute('aria-pressed',String(S[id]?.state===option));
+    });
+    updates.set(id,paint);paint();
+    section.append(choices,status);panel.append(section);
+  }
+  if(!updates.size)panel.append(E('p','','Ambient settings are available on a compatible LANovo display.'));
+  openSheet('Photo Frame & Ambient Display',panel,()=>{refreshAmbientSetting=undefined});
+  refreshAmbientSetting=id=>updates.get(id)?.();
+}
 function openSoundSettings(){
   const body=E('div','settings-app'),volumes=settingSection('Display volume');
   const results=['main','media','voice','alerts','feedback'].map(key=>addDisplaySlider(volumes,cap(key),'playback_'+key+'_volume'));
@@ -2939,7 +2983,7 @@ function openWeatherSettings(){
 }
 function openSettingsMenu(back){
   const grid=E('div','apps-grid');
-  for(const [icon,label,open] of [['tv','Display',openDisplaySettings],['music','Sound',openSoundSettings],
+  for(const [icon,label,open] of [['tv','Display',openDisplaySettings],['clock','Photo Frame & Ambient Display',openAmbientSettings],['music','Sound',openSoundSettings],
     ['star','Network',openNetworkSettings],['bed','Rooms',openRoomSettings],['star','Weather',openWeatherSettings],
     ['light','Edit entities',editEntities]]){
     const button=E('button','app-tile');button.innerHTML=ic(icon);button.append(E('strong','',label));
