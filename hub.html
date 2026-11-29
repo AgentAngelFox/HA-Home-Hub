@@ -769,7 +769,7 @@ function connect(){
         if(domain==='lock')refreshLockView?.(d.entity_id);
         if(domain==='binary_sensor')showPrivacyNotice(d);
         if(domain==='switch'&&d.entity_id.endsWith('_screen_auto_brightness'))paintAutoBrightness();
-        if(domain==='select')refreshAmbientSetting?.(d.entity_id);
+        if(domain==='select'||domain==='switch')refreshAmbientSetting?.(d.entity_id);
         refreshRoomTile?.(d.entity_id);
         refreshEntityDetails?.(d.entity_id);
         const securityPanel=$('#sb .security-panel');
@@ -835,6 +835,8 @@ let rt;const rr=()=>{clearTimeout(rt);rt=setTimeout(drawAll,250)};
 const stateDomains=new Set(['weather','light','lock','calendar','media_player','cover','climate','switch','fan','input_boolean','binary_sensor','camera','scene','script','tts','assist_satellite','sun','alarm_control_panel']);
 const ambientSettings=[
   ['Start screen saver after','screen_idle_screen_after'],
+  ['Native screen saver visual','screen_idle_visual_1'],
+  ['Native clock face','screen_idle_clock_face'],
   ['Low-light behavior','screen_night_mode'],
   ['Start night mode after','screen_night_mode_after'],
   ['Next photo after','screen_screen_saver_next_photo_every'],
@@ -854,11 +856,24 @@ let mediaLoaded=false;
 /* ---------- static UI ---------- */
 function go(i){const p=$('#pager');p.scrollTo({left:i*p.clientWidth,behavior:'smooth'})}
 function tabsDraw(){
-  $('#tabs').innerHTML=['Your '+part(),'Home control','Media','Communicate'].map((t,i)=>'<button class="tab'+(i===cur?' sel':'')+'" data-i="'+i+'">'+t+'</button>').join('');
-  $('#tabs').querySelectorAll('.tab').forEach(b=>b.onclick=()=>go(+b.dataset.i));
+  const tabs=$('#tabs'),labels=['Your '+part(),'Home control','Media','Communicate'];
+  if(!tabs.firstElementChild){
+    tabs.innerHTML=labels.map((t,i)=>'<button class="tab" data-i="'+i+'">'+t+'</button>').join('');
+    tabs.querySelectorAll('.tab').forEach(b=>b.onclick=()=>go(+b.dataset.i));
+  }
+  tabs.querySelectorAll('.tab').forEach((button,i)=>{
+    if(button.textContent!==labels[i])button.textContent=labels[i];
+    button.classList.toggle('sel',i===cur);
+  });
   $('#clk').textContent=new Date().toLocaleTimeString([], {hour:'numeric',minute:'2-digit'}).replace(/\s?[AP]M/i,'');
 }
-tabsDraw();setInterval(()=>{tabsDraw();updateTheme();if(built&&cur===0)drawDay()},15000);
+function refreshVisibleDashboard(){
+  if(document.hidden)return;
+  tabsDraw();updateTheme();
+  if(built&&cur===0)drawDay();
+}
+tabsDraw();setInterval(refreshVisibleDashboard,15000);
+document.addEventListener('visibilitychange',refreshVisibleDashboard);
 $('#pager').onscroll=()=>{const p=$('#pager'),i=Math.round(p.scrollLeft/p.clientWidth);if(i!==cur){cur=i;tabsDraw();if(built){drawAll();if(cur===2&&!mediaLoaded){mediaLoaded=true;maSearch('')}}}};
 swipe($('#top'),{left:()=>cur<3&&go(cur+1),right:()=>cur>0&&go(cur-1)});
 const homeControl=$('#hc');
@@ -2891,6 +2906,29 @@ function openDisplaySettings(){
 let refreshAmbientSetting;
 function openAmbientSettings(){
   const panel=E('div','settings-app'),updates=new Map();
+  const immich=displaySetting('screen_immich_photos','switch');
+  if(immich==='switch.'+alarmSource+'_screen_immich_photos'){
+    const section=settingSection('Immich photos','Uses the photo source already configured on this display.');
+    const toggle=E('button','ob'),status=E('small');
+    toggle.type='button';toggle.setAttribute('role','switch');status.setAttribute('role','status');
+    let pending=false;
+    const paint=()=>{
+      const enabled=S[immich]?.state==='on';
+      toggle.textContent=available(immich)?(enabled?'Immich · On':'Immich · Off'):'Immich · Unavailable';
+      toggle.setAttribute('aria-checked',String(enabled));
+      toggle.disabled=pending||!available(immich);
+    };
+    toggle.onclick=async()=>{
+      if(pending||!available(immich))return;
+      pending=true;paint();
+      const service=S[immich].state==='on'?'turn_off':'turn_on';
+      const result=await send({type:'call_service',domain:'switch',service,service_data:{entity_id:immich}},true);
+      pending=false;paint();
+      status.textContent=result?.success?'':'Could not change Immich photos.';
+    };
+    updates.set(immich,paint);paint();
+    section.append(toggle,status);panel.append(section);
+  }
   for(const [label,suffix] of ambientSettings){
     const id=displaySetting(suffix,'select');
     if(id!=='select.'+alarmSource+'_'+suffix)continue;

@@ -319,6 +319,8 @@ def allowed(message, caller=None):
                 and isinstance(data, dict) and data.keys() == {"entity_id", "option"}
                 and data["entity_id"] in (
                     f"select.{caller}_screen_idle_screen_after",
+                    f"select.{caller}_screen_idle_visual_1",
+                    f"select.{caller}_screen_idle_clock_face",
                     f"select.{caller}_screen_night_mode",
                     f"select.{caller}_screen_night_mode_after",
                     f"select.{caller}_screen_screen_saver_next_photo_every",
@@ -330,7 +332,10 @@ def allowed(message, caller=None):
         data = message.get("service_data")
         return (bool(caller) and service in ("turn_on", "turn_off")
                 and isinstance(data, dict) and data.keys() == {"entity_id"}
-                and data["entity_id"] == f"switch.{caller}_screen_auto_brightness")
+                and data["entity_id"] in (
+                    f"switch.{caller}_screen_auto_brightness",
+                    f"switch.{caller}_screen_immich_photos",
+                ))
     if domain == "calendar":
         data = message.get("service_data")
         if (service != "create_event" or message.get("return_response") is True
@@ -414,7 +419,7 @@ def allowed(message, caller=None):
     if domain == "homeassistant":
         targets = target if isinstance(target, list) else [target]
         if any(isinstance(item, str) and item.startswith("switch.")
-               and item.endswith("_screen_auto_brightness") for item in targets):
+               and item.endswith(("_screen_auto_brightness", "_screen_immich_photos")) for item in targets):
             return False
     return valid_targets(target, TOGGLE_DOMAINS if domain == "homeassistant" else {domain})
 
