@@ -769,7 +769,7 @@ function connect(){
   ws.onmessage=e=>{const m=JSON.parse(e.data);
     if(m.type==='auth_ok'){cfg.url=m.ha_url;fullCalendars=m.calendar_entities||[];cameraEntities=m.camera_entities||[];
       defaultMusicAssistantUrl=musicAssistantUrl(m.music_assistant_url);
-      securityControls=m.security_controls===true;securityEntity=m.security_entity;connectionStatus.hidden=true;init()}
+      securityControls=m.security_controls===true;securityEntity=m.security_entity;init(ws)}
     else if(m.type==='result'&&pend[m.id]){pend[m.id](m);delete pend[m.id]}
     else if(m.type==='event'){
       if(activeCamera?.id===m.id){activeCamera.signal(m.event);return}
@@ -802,9 +802,13 @@ function connect(){
         if(cur===0)drawDay();
       }}};
 }
-async function init(){
+async function init(connection){
   const r=await Promise.all([send({type:'get_states'}),send({type:'config/area_registry/list'}),send({type:'config/entity_registry/list'}),send({type:'config/device_registry/list'}),send({type:'get_config'})]);
-  if(!r[0])return;
+  if(ws!==connection||connection.readyState!==WebSocket.OPEN)return;
+  if(!Array.isArray(r[0])){
+    connection.close();
+    return;
+  }
   S={};reg={};ent2area={};
   r[0].forEach(s=>{if(relevant(s.entity_id,s))S[s.entity_id]=compactState(s)});
   areas=(r[1]||[]).sort((a,b)=>a.name.localeCompare(b.name));loc=(r[4]&&r[4].location_name)||'';
@@ -818,7 +822,7 @@ async function init(){
   const rp=new URLSearchParams(location.search).get('room');
   if(rp){const w=rp.toLowerCase().split(',').map(x=>x.trim());cfg.areas=areas.filter(a=>w.indexOf(a.name.toLowerCase())>-1).map(a=>a.area_id);save()}
   ws.send(JSON.stringify({id:mid++,type:'subscribe_events',event_type:'state_changed'}));
-  const w=wxId();fcIds={};
+  const w=wxId();fcIds={};fcD=[];fcH=[];
   [['daily',1],['hourly',2]].forEach(([type,feature])=>{
     const supports=id=>!!(S[id]?.attributes.supported_features&feature);
     const entity=supports(w)?w:ids(['weather']).find(id=>supports(id)&&!['unavailable','unknown'].includes(S[id].state))||w;
@@ -830,7 +834,9 @@ async function init(){
   if(!built){build();built=true}
   if(cur===2&&!mediaLoaded){mediaLoaded=true;maSearch('')}
   drawAll();
-  const connection=ws;
+  connectionStatus.hidden=true;
+  const securityPanel=$('#sb .security-panel');
+  if(securityPanel)paintSecurity(securityPanel);
   const identity=await send({type:'hub/display_identity'});
   const source=identity?.source||null;
   if(ws!==connection||ws.readyState!==WebSocket.OPEN)return;
