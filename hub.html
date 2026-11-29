@@ -210,7 +210,8 @@ hr{border:0;border-top:1px solid rgba(255,255,255,.35);margin:.8rem 0}
 .tile.ye{background:var(--ye)}.tile.ye .ic{fill:#b06f00}
 .tr{display:flex;justify-content:space-between}
 .tile-body{display:block;width:100%;min-width:0;margin-top:auto;text-align:left}
-.tile-icon{display:inline-grid;place-items:center;min-width:44px;min-height:44px}
+.tile-icon{display:flex;width:100%;align-items:center;justify-content:space-between;padding:0;pointer-events:none}
+.tile-icon>span{display:grid;place-items:center;width:min(44px,48%);min-height:44px;pointer-events:auto}
 .tb{display:block;font-size:clamp(1.25rem,2.6vw,1.9rem);overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
 .tn{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;overflow-wrap:anywhere;color:var(--sub);font-size:1rem}
 .tile-room{display:block;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;color:var(--sub)}
@@ -226,7 +227,7 @@ hr{border:0;border-top:1px solid rgba(255,255,255,.35);margin:.8rem 0}
 .has-entity-text .tile-room{font-size:clamp(.7rem,8cqi,.85rem)}
 @container (max-width: 105px){
   .has-entity-text .tn{-webkit-line-clamp:1}
-  .has-entity-text .tile-icon{min-height:32px}
+  .has-entity-text .tile-icon>span{min-height:32px}
 }
 @media (orientation:landscape){
   .home-control-page{padding-bottom:2rem}
@@ -2171,7 +2172,8 @@ function openRooms(scrollTop=0){
       if(domain==='media_player'||!available(id)){
         const playable=domain==='media_player'&&available(id);
         const card=E(playable?'button':'article','card device-card tile'+(available(id)?'':' room-offline'));
-        card.innerHTML=ic(domain==='media_player'?mediaDeviceKind(id):info(S[id]).ico);
+        const top=E('div','tr',ic(domain==='media_player'?mediaDeviceKind(id):info(S[id]).ico)+(playable?ic('chev'):''));
+        top.setAttribute('aria-hidden','true');card.append(top);
         if(playable){card.type='button';card.onclick=()=>openMediaDevices([id],back())}
         const label=E('div','device-card-label');
         label.append(E('strong','',available(id)?cap(S[id].state):'Offline'),E('small','',nm(id)));
@@ -2274,7 +2276,9 @@ function openLocks(){
 function makeCameraCards(cameras,back=()=>openCat('cam')){
   return cameras.map(id=>{
     const card=E('button','card device-card camera-card'),label=E('div','device-card-label');
-    const name=E('small'),state=E('strong');card.innerHTML=ic('cam');
+    const name=E('small'),state=E('strong');
+    const top=E('div','tr',ic('cam')+ic('chev'));
+    top.setAttribute('aria-hidden','true');card.append(top);
     name.textContent=nm(id);label.title=nm(id);
     state.textContent=cap(S[id].state.replace(/_/g,' '));
     card.type='button';card.onclick=()=>openCamera(id,back);
@@ -2599,18 +2603,19 @@ function info(s){const i=s.entity_id,d=dom(i),a=s.attributes,st=s.state,on=st===
   return{big:on?'On':'Off',ico:'power',cls:on?'ye':'',go:T}}
 function tileEl(i,returnToRoom){
   const t=info(S[i]),e=E('div','tile has-entity-text '+(t.cls||'')),name=nm(i),area=aName(i);
-  const more=t.more||(dom(i)!=='camera'?()=>openEntityDetails(i,null):null);
-  const top=E('div','tr'),icon=E(more?'button':'span',more?'tile-icon':'',ic(t.ico));
-  if(more){
-    icon.type='button';
-    icon.setAttribute('aria-label','Open settings for '+name);
-    icon.onclick=event=>{
-      event.stopPropagation();
-      const restore=returnToRoom?.();
-      more();
-      if(restore)sheetBack=restore;
-    };
-  }
+  const more=t.more||(dom(i)==='camera'?t.go:()=>openEntityDetails(i,null));
+  const top=E('div','tr'),icon=E('button','tile-icon');
+  const glyph=E('span','',ic(t.ico)),arrow=E('span','',ic('chev'));
+  glyph.setAttribute('aria-hidden','true');arrow.setAttribute('aria-hidden','true');
+  icon.append(glyph,arrow);
+  icon.type='button';
+  icon.setAttribute('aria-label',(dom(i)==='camera'?'View ':'Open settings for ')+name);
+  icon.onclick=event=>{
+    event.stopPropagation();
+    const restore=returnToRoom?.();
+    more();
+    if(restore)sheetBack=restore;
+  };
   top.append(icon);
   const body=E(t.go?'button':'div','tile-body');
   const label=E('span','tn'),state=E('span','tb');
