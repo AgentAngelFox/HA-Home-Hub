@@ -2761,10 +2761,14 @@ function updateAppsHeight(){
   document.documentElement.style.setProperty('--apps-height',$('#drw').offsetHeight+'px');
 }
 function closeDrw(){
+  const wasOpen=$('#drw').classList.contains('open');
   $('#drw').classList.remove('open');
   $('#apps-backdrop').classList.remove('visible');
+  $('#pager').inert=false;
+  $('#top').inert=false;
   $('#settings-bar').setAttribute('aria-expanded','false');
   $('#settings-bar').setAttribute('aria-label','Open display settings');
+  if(wasOpen)$('#settings-bar').focus({preventScroll:true});
 }
 function openSettingsApp(title,body){
   openSheet(title,body);
@@ -2957,7 +2961,7 @@ function appTiles(full){
   for(const [icon,label,open] of apps){
     const button=E('button','app-tile');button.innerHTML=ic(icon);button.append(E('strong','',label));
     button.onclick=()=>{
-      if(!full)closeDrw();
+      if(full)closeAllApps();else closeDrw();
       const back=full?undefined:()=>{closeSheet();openDrw()};
       if(open===openSettingsMenu){openSettingsMenu(back);return}
       open();
@@ -3052,8 +3056,11 @@ function openDrw(){
   content.append(appTiles(false));
   updateAppsHeight();drawer.classList.add('open');
   const backdrop=$('#apps-backdrop');backdrop.classList.add('visible');backdrop.onclick=closeDrw;
+  $('#pager').inert=true;
+  $('#top').inert=true;
   $('#settings-bar').setAttribute('aria-expanded','true');
   $('#settings-bar').setAttribute('aria-label','Close Apps');
+  drawer.querySelector('.app-tile').focus({preventScroll:true});
 }
 </script>
 </body>
