@@ -3273,14 +3273,18 @@ function startAmbient(mode){
   };
   const loadAlbums=async()=>{
     if(!ambientPhotosAvailable||ambientPhotoRequest||Date.now()<catalogRetry)return;
+    const selected=preferences.albums||[];
+    if(!selected.length)return;
     const request=new AbortController();ambientPhotoRequest=request;catalogRetry=Date.now()+300000;
     try{
-      const result=await fetch('/api/ambient/albums',{signal:request.signal});
+      const params=new URLSearchParams({ids:selected.join(',')});
+      const result=await fetch('/api/ambient/albums?'+params,{signal:request.signal});
       if(!result.ok)return;
       const albums=await result.json();
       if(ambientActive!==token)return;
-      const selected=new Set(preferences.albums||[]);
-      photos=[...new Set(albums.filter(album=>selected.has(album.id)).flatMap(album=>album.photos))];
+      const images=new Map();
+      for(const album of albums)for(const id of album.photos)images.set(id,album.id);
+      photos=[...images];
       if(position>=photos.length)position=-1;
     }catch{}
     finally{if(ambientPhotoRequest===request)ambientPhotoRequest=undefined}
@@ -3315,7 +3319,8 @@ function startAmbient(mode){
     position=preferences.order==='random'&&length>1?(position+1+Math.floor(Math.random()*(length-1)))%length:(position+1)%length;
     nextPhoto=Date.now()+(Number(preferences.interval)||30)*1000;
     photo.removeAttribute('data-ready');display.removeAttribute('data-photo-ready');
-    photo.src='/api/ambient/photo/'+encodeURIComponent(photos[position]);
+    const [id,album]=photos[position];
+    photo.src='/api/ambient/photo/'+encodeURIComponent(id)+'?album='+encodeURIComponent(album);
   };
   paint();ambientTimer=setInterval(paint,3000);
 }
@@ -3333,6 +3338,47 @@ document.addEventListener('keydown',event=>{
 document.addEventListener('visibilitychange',()=>{if(document.hidden)stopAmbient();else ambientLastInput=Date.now()});
 setInterval(checkAmbientIdle,5000);
 
+function immichConnectionSettings(panel){
+  const section=settingSection('Immich connection');
+  panel.append(section);
+  if(location.protocol!=='https:'||!localDisplayId){
+    section.append(E('small','','Open the Hub over HTTPS on a recognized LANovo display to set up Immich.'));
+    return;
+  }
+  const form=E('form','calendar-add-form'),url=E('input'),key=E('input');
+  const submit=E('button','ob','Save and connect'),status=E('small','','Loading connection…');
+  url.type='url';url.required=true;url.placeholder='https://photos.example.com';
+  key.type='password';key.autocomplete='off';key.placeholder='Immich API key';
+  status.setAttribute('role','status');submit.disabled=true;
+  for(const [caption,input] of [['Immich server address',url],['API key',key]]){
+    const label=E('label','',caption);label.append(input);form.append(label);
+  }
+  form.append(submit,status);section.append(form);
+  fetch('/api/ambient/immich').then(async result=>{
+    if(!result.ok)throw new Error('Connection settings are unavailable.');
+    const connection=await result.json();
+    url.value=connection.url;
+    status.textContent=connection.connected?'Connected. Leave the key blank to keep it for this address.':'Enter your Immich server address and API key.';
+    submit.disabled=false;
+  }).catch(error=>{status.textContent=error.message});
+  form.onsubmit=async event=>{
+    event.preventDefault();
+    if(submit.disabled)return;
+    submit.disabled=true;status.textContent='Connecting…';
+    try{
+      const result=await fetch('/api/ambient/immich',{method:'POST',headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({url:url.value.trim(),key:key.value.trim()})});
+      if(!result.ok)throw new Error(result.status===400?'Check the HTTPS address and API key.':'Could not connect to Immich or read its albums.');
+      key.value='';ambientPhotosAvailable=true;
+      if(section.isConnected){
+        const back=sheetBack;
+        openAmbientSettings();
+        if(back)setSettingsBack(back);
+      }
+    }catch(error){status.textContent=error.message}
+    finally{submit.disabled=false}
+  };
+}
 function hubAmbientSettings(panel){
   const settings=settingSection('Hub ambient display','Choose what the Hub shows when idle. The native settings below control hardware sleep and wake.');
   const preferences=ambientPreferences();
@@ -3373,6 +3419,7 @@ function hubAmbientSettings(panel){
     status.textContent=start.value?'Schedule saved.':'Schedule cleared.';
   };
   schedule.append(form);panel.append(schedule);
+  immichConnectionSettings(panel);
   if(!ambientPhotosAvailable)return;
   const albums=settingSection('Photo Frame albums'),choices=E('div','qs'),state=E('small','','Loading albums…');
   albums.append(state,choices);
@@ -3394,7 +3441,9 @@ function hubAmbientSettings(panel){
       button.setAttribute('aria-pressed',String((preferences.albums||[]).includes(album.id)));
       button.onclick=()=>{
         const selected=new Set(preferences.albums||[]);
-        if(selected.has(album.id))selected.delete(album.id);else selected.add(album.id);
+        if(selected.has(album.id))selected.delete(album.id);
+        else if(selected.size<8)selected.add(album.id);
+        else{state.textContent='Choose up to eight albums.';return}
         preferences.albums=[...selected];save();button.setAttribute('aria-pressed',String(selected.has(album.id)));
       };
       choices.append(button);

@@ -894,50 +894,115 @@ async def news(request):
     return web.json_response(feeds)
 
 def immich_enabled(device):
-    if not device or device not in IMMICH_DISPLAYS or not IMMICH_KEY or not IMMICH_ALBUMS:
-        return False
+    return bool(immich_connection(device))
+
+def valid_immich_address(url):
     try:
-        base = urlsplit(IMMICH_URL)
-        return (base.scheme == "https" and bool(base.hostname) and not (base.username or base.password
-                                                                        or base.query or base.fragment))
-    except ValueError:
+        base = urlsplit(url)
+        port = base.port
+        return (base.scheme == "https" and bool(base.hostname) and (port is None or port > 0)
+                and not (base.username or base.password or base.query or base.fragment)
+                and not any(char.isspace() or char == "\\" for char in url))
+    except (TypeError, ValueError):
         return False
 
-ambient_cache = (0, [])
+IMMICH_DB = Path("/data/immich-connections.db")
+
+def immich_connection(device):
+    if not device:
+        return None
+    if IMMICH_DB.exists():
+        with closing(sqlite3.connect(IMMICH_DB)) as database:
+            if database.execute("SELECT 1 FROM sqlite_master WHERE name = 'immich_connection'").fetchone():
+                row = database.execute("SELECT url, api_key FROM immich_connection WHERE device = ?", (device,)).fetchone()
+            else:
+                row = None
+        if row:
+            return (*row, ())
+    if device in IMMICH_DISPLAYS and IMMICH_KEY and IMMICH_ALBUMS and valid_immich_address(IMMICH_URL):
+        return IMMICH_URL, IMMICH_KEY, IMMICH_ALBUMS
+    return None
+
+def save_immich_connection(device, url, api_key):
+    IMMICH_DB.parent.mkdir(parents=True, exist_ok=True)
+    IMMICH_DB.touch(mode=0o600, exist_ok=True)
+    with closing(sqlite3.connect(IMMICH_DB)) as database, database:
+        database.execute("CREATE TABLE IF NOT EXISTS immich_connection (device TEXT PRIMARY KEY, url TEXT, api_key TEXT)")
+        database.execute("INSERT OR REPLACE INTO immich_connection VALUES (?, ?, ?)", (device, url, api_key))
+
+ambient_cache = {}
 ambient_lock = asyncio.Lock()
 ambient_devices = {}
 AMBIENT_HEADERS = {"Cache-Control": "no-store", "Cross-Origin-Resource-Policy": "same-origin"}
 
 async def authorized_ambient_device(request):
     authorize(request)
-    if not IMMICH_DISPLAYS:
-        raise web.HTTPNotFound()
     now = time.monotonic()
     expiry, identity = ambient_devices.get(request.remote, (0, None))
     if expiry <= now:
         async with ClientSession(timeout=ClientTimeout(total=8)) as session:
             device = await discover_intercom_device(session, request.remote)
         identity = device[3] if device else None
-        if immich_enabled(identity):
+        if identity:
             if len(ambient_devices) >= 32:
                 ambient_devices.clear()
             ambient_devices[request.remote] = (now + 45, identity)
-    if not immich_enabled(identity):
+    if not identity:
         raise web.HTTPNotFound()
+    return identity
+
+async def list_immich_albums(session, url):
+    async with session.get(url + "/api/albums", allow_redirects=False) as response:
+        if response.status != 200:
+            raise ValueError("Could not list Immich albums")
+        albums = await response.json()
+    if not isinstance(albums, list):
+        raise ValueError("Invalid Immich album list")
+    return [{"id": item["id"], "name": str(item.get("albumName") or "Album")[:120]}
+            for item in albums if isinstance(item, dict) and isinstance(item.get("id"), str)
+            and UUID_PATTERN.fullmatch(item["id"])]
+
+async def immich_settings(request):
+    if not request.secure:
+        raise web.HTTPForbidden(text="Open the Hub over HTTPS to configure Immich.")
+    device = await authorized_ambient_device(request)
+    connection = immich_connection(device)
+    if request.method == "GET":
+        return web.json_response({"url": connection[0] if connection else "", "connected": bool(connection)},
+                                 headers=AMBIENT_HEADERS)
+    if request.headers.get("Origin") != f"{request.scheme}://{request.host}":
+        raise web.HTTPForbidden()
+    try:
+        data = await request.json()
+        url, key = data.get("url", ""), data.get("key", "")
+        if not isinstance(url, str) or len(url) > 512 or not valid_immich_address(url):
+            raise web.HTTPBadRequest(text="Enter a trusted HTTPS Immich address.")
+        url = url.rstrip("/")
+        if not key and connection and url == connection[0]:
+            key = connection[1]
+        if not isinstance(key, str) or not re.fullmatch(r"[!-~]{1,256}", key):
+            raise web.HTTPBadRequest(text="Enter the Immich API key.")
+        async with ClientSession(timeout=ClientTimeout(total=10), headers={"x-api-key": key}) as session:
+            await list_immich_albums(session, url)
+        save_immich_connection(device, url, key)
+        return web.json_response({"url": url, "connected": True}, headers=AMBIENT_HEADERS)
+    except (AttributeError, ClientError, TimeoutError, ValueError, sqlite3.Error):
+        raise web.HTTPBadGateway(text="Could not connect to Immich or read its albums.") from None
 
 def ambient_asset_ids(assets):
     return list(dict.fromkeys(asset["id"] for asset in assets if isinstance(asset, dict)
                               and asset.get("type") == "IMAGE" and isinstance(asset.get("id"), str)
                               and UUID_PATTERN.fullmatch(asset["id"])))[:100]
 
-async def immich_album(session, album):
-    async with session.get(IMMICH_URL + "/api/albums/" + album, allow_redirects=False) as response:
+async def immich_album(session, album, url=None):
+    url = url or IMMICH_URL
+    async with session.get(url + "/api/albums/" + album, allow_redirects=False) as response:
         if response.status != 200:
             return None
         data = await response.json()
     assets = data.get("assets")
     if not isinstance(assets, list):
-        async with session.post(IMMICH_URL + "/api/search/metadata", allow_redirects=False,
+        async with session.post(url + "/api/search/metadata", allow_redirects=False,
                                 json={"albumIds": [album], "type": "IMAGE", "size": 100}) as response:
             if response.status != 200:
                 return None
@@ -946,34 +1011,59 @@ async def immich_album(session, album):
     return {"id": album, "name": str(data.get("albumName") or "Album")[:120],
             "photos": ambient_asset_ids(assets)}
 
-async def ambient_catalog():
-    global ambient_cache
+async def ambient_catalog(connection, album=None):
+    url, key, allowed_albums = connection
+    cache_key = (url, hashlib.sha256(key.encode()).digest(), allowed_albums, album)
     async with ambient_lock:
-        expiry, albums = ambient_cache
+        expiry, albums = ambient_cache.get(cache_key, (0, []))
         if time.monotonic() < expiry:
             return albums
-        async with ClientSession(timeout=ClientTimeout(total=10), headers={"x-api-key": IMMICH_KEY}) as session:
-            results = await asyncio.gather(*(immich_album(session, album) for album in IMMICH_ALBUMS),
-                                           return_exceptions=True)
-        albums = [result for result in results if isinstance(result, dict)]
-        ambient_cache = (time.monotonic() + (300 if albums else 30), albums)
+        async with ClientSession(timeout=ClientTimeout(total=10), headers={"x-api-key": key}) as session:
+            if album is None and not allowed_albums:
+                albums = await list_immich_albums(session, url)
+            else:
+                ids = (album,) if album else allowed_albums
+                results = await asyncio.gather(*(immich_album(session, item, url) for item in ids),
+                                               return_exceptions=True)
+                albums = [result for result in results if isinstance(result, dict)]
+        if len(ambient_cache) >= 128:
+            ambient_cache.clear()
+        ambient_cache[cache_key] = (time.monotonic() + (300 if albums else 30), albums)
         return albums
 
 async def ambient_album_list(request):
-    await authorized_ambient_device(request)
-    albums = await ambient_catalog()
-    if not albums:
-        raise web.HTTPBadGateway()
-    return web.json_response(albums, headers=AMBIENT_HEADERS)
+    connection = immich_connection(await authorized_ambient_device(request))
+    if not connection:
+        raise web.HTTPNotFound()
+    ids = tuple(dict.fromkeys(request.query.get("ids", "").split(",")))[:8]
+    try:
+        albums = await ambient_catalog(connection)
+        if request.query.get("ids"):
+            selected = [item["id"] for item in albums if item["id"] in ids]
+            if not connection[2]:
+                results = await asyncio.gather(*(ambient_catalog(connection, item) for item in selected))
+                albums = [item for result in results for item in result]
+            else:
+                albums = [item for item in albums if item["id"] in selected]
+        return web.json_response(albums, headers=AMBIENT_HEADERS)
+    except (ClientError, TimeoutError, ValueError):
+        raise web.HTTPBadGateway() from None
 
 async def ambient_photo(request):
-    await authorized_ambient_device(request)
+    connection = immich_connection(await authorized_ambient_device(request))
+    if not connection:
+        raise web.HTTPNotFound()
     asset = request.match_info["asset"]
-    if not UUID_PATTERN.fullmatch(asset) or not any(asset in album["photos"] for album in await ambient_catalog()):
+    album = request.query.get("album", "")
+    if not UUID_PATTERN.fullmatch(asset) or not UUID_PATTERN.fullmatch(album):
         raise web.HTTPNotFound()
     try:
-        async with ClientSession(timeout=ClientTimeout(total=10), headers={"x-api-key": IMMICH_KEY}) as session:
-            async with session.get(IMMICH_URL + "/api/assets/" + asset + "/thumbnail",
+        if not any(album == entry["id"] for entry in await ambient_catalog(connection)) or not any(
+                asset in entry["photos"] for entry in await ambient_catalog(connection, album)):
+            raise web.HTTPNotFound()
+        url, key, _ = connection
+        async with ClientSession(timeout=ClientTimeout(total=10), headers={"x-api-key": key}) as session:
+            async with session.get(url + "/api/assets/" + asset + "/thumbnail",
                                    params={"size": "preview"}, allow_redirects=False) as result:
                 if result.status != 200 or result.content_type not in ("image/jpeg", "image/webp", "image/png"):
                     raise web.HTTPBadGateway()
@@ -984,13 +1074,14 @@ async def ambient_photo(request):
                         raise web.HTTPBadGateway()
                 return web.Response(body=bytes(payload), content_type=result.content_type,
                                     headers={**AMBIENT_HEADERS, "Cache-Control": "private, max-age=300"})
-    except (ClientError, TimeoutError):
+    except (ClientError, TimeoutError, ValueError):
         raise web.HTTPBadGateway() from None
 
 app = web.Application()
 app.cleanup_ctx.append(reminder_scheduler_context)
 app.add_routes([web.get("/", index), web.get("/api/websocket", socket), web.get("/health", health), web.get("/api/news", news),
                 web.get("/api/reminders", home_assistant_reminders), web.post("/api/reminders", home_assistant_reminders),
+                web.get("/api/ambient/immich", immich_settings), web.post("/api/ambient/immich", immich_settings),
                 web.get("/api/ambient/albums", ambient_album_list), web.get("/api/ambient/photo/{asset}", ambient_photo),
                 web.post("/api/weather-audio", forecast_audio), web.get("/api/calendar", calendar_events),
                 web.get("/api/sleep-sounds", sleep_sounds), web.post("/api/sleep-sounds", sleep_sounds)])
