@@ -335,9 +335,9 @@ hr{border:0;border-top:1px solid rgba(255,255,255,.35);margin:.8rem 0}
 .calendar-status{display:block;margin:.6rem 0}
 #sb{flex:1;overflow-y:auto;padding:0 1.6rem 1.6rem;min-height:0}
 #sheet.media-sheet #sh{display:none}
-#sheet.web-app-sheet #sb{display:flex;flex-direction:column;gap:.6rem;padding:0 .8rem .8rem;overflow:hidden}
-.web-app-frame{width:100%;flex:1;min-height:0;border:0;background:var(--card)}
-.web-app-back{align-self:start;min-height:44px}
+#sheet.web-app-sheet #sh{display:none}
+#sheet.web-app-sheet #sb{padding:0;overflow:hidden}
+.web-app-frame{display:block;width:100%;height:100%;border:0;background:var(--card)}
 .media-device-header{display:flex;align-items:center;justify-content:space-between;gap:.8rem;padding:1rem 0}
 .media-device-header h2{margin:0;font-size:1.4rem}
 .media-device-header input{min-width:0;width:min(45%,18rem);padding:.55rem .8rem;border:1px solid var(--tint);border-radius:.65rem;background:var(--card)}
@@ -3316,18 +3316,14 @@ function openWebAppSettings(){
 }
 function openEmbeddedApp(name,url){
   const sheet=$('#sheet'),frame=E('iframe','web-app-frame');
-  const back=E('button','ob web-app-back','Back to Hub');
-  back.type='button';back.onclick=closeSheet;
   frame.title=name;
   frame.setAttribute('sandbox','allow-scripts allow-forms allow-same-origin');
-  frame.allow='autoplay; fullscreen';
+  frame.allow="autoplay; fullscreen 'none'";
   frame.referrerPolicy='no-referrer';
   frame.src=url;
-  const content=document.createDocumentFragment();
-  content.append(back,frame);
-  openSheet(name,content,()=>{frame.remove();sheet.classList.remove('web-app-sheet')});
+  openSheet(name,frame,()=>{frame.remove();sheet.classList.remove('web-app-sheet')});
   sheet.classList.add('web-app-sheet');
-  back.focus({preventScroll:true});
+  sheet.querySelector('.edge-back').focus({preventScroll:true});
 }
 function openAllApps(){
   closeDrw();
