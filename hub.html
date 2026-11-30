@@ -852,6 +852,8 @@ async function init(connection){
   if(ws!==connection||ws.readyState!==WebSocket.OPEN)return;
   localDisplayId=identity?.device_id||null;
   alarmSource=source;
+  reminderRouteReady=true;
+  checkReminders();
   paintAutoBrightness();
   updateTheme();
   if(cur===0)drawDay();
@@ -1004,6 +1006,8 @@ const calendarTime=date=>date.toLocaleTimeString([], {hour:'numeric',minute:'2-d
 let recentCalendarEvent;
 const reminderStorageKey='lanovoReminders';
 let reminders=[];
+let reminderRouteReady=false,reminderAudioPending=false;
+const reminderRouteDeadline=Date.now()+15000;
 try{
   const saved=JSON.parse(localStorage[reminderStorageKey]||'[]');
   if(Array.isArray(saved))reminders=saved.filter(item=>typeof item?.id==='string'&&
@@ -1037,23 +1041,42 @@ function paintReminderNotice(){
 }
 async function announceReminder(title){
   const message='Reminder: '+title;
-  if(alarmSource){
-    try{
-      const result=await fetch('/api/weather-audio',{method:'POST',headers:{'Content-Type':'application/json'},
-        body:JSON.stringify({message})});
-      if(result.status===204)return;
-      await result.body?.cancel();
-    }catch{}
-  }
+  try{
+    const result=await fetch('/api/weather-audio',{method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({message})});
+    if(result.status===204)return;
+    if(result.ok&&result.headers.get('Content-Type')?.startsWith('audio/')&&window.Audio){
+      if(await playReminderAudio(await result.blob()))return;
+    }else await result.body?.cancel();
+  }catch{}
   if(window.speechSynthesis)window.speechSynthesis.speak(new SpeechSynthesisUtterance(message));
 }
+function playReminderAudio(blob){
+  const url=URL.createObjectURL(blob),audio=new window.Audio(url);
+  return new Promise(resolve=>{
+    let finished=false;
+    const finish=played=>{
+      if(finished)return;
+      finished=true;
+      clearTimeout(timeout);
+      audio.onended=null;audio.onerror=null;
+      audio.pause();audio.removeAttribute('src');audio.load();URL.revokeObjectURL(url);
+      resolve(played);
+    };
+    const timeout=setTimeout(()=>finish(true),60000);
+    audio.onended=()=>finish(true);audio.onerror=()=>finish(false);
+    audio.play().catch(()=>finish(false));
+  });
+}
 function checkReminders(now=Date.now()){
+  if(reminderAudioPending||!reminderRouteReady&&Date.now()<reminderRouteDeadline)return;
   const due=reminders.filter(item=>!item.announced&&item.due<=now).sort((a,b)=>a.due-b.due);
   if(!due.length)return;
   const next=due[0];
   if(!storeReminders(reminders.map(item=>item===next?{...item,announced:true}:item)))return;
   paintReminderNotice();
-  announceReminder(next.title);
+  reminderAudioPending=true;
+  Promise.resolve(announceReminder(next.title)).catch(()=>{}).finally(()=>{reminderAudioPending=false});
 }
 function openReminders(){
   const list=E('div','reminder-list'),add=E('button','ob','Add reminder');
