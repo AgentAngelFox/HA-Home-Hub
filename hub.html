@@ -725,6 +725,7 @@ const part=(h=new Date().getHours())=>h<5?'night':h<12?'morning':h<19?'afternoon
 let alarmSource=null, ringingAlarm=null, echoTimerSupported=false;
 let localDisplayId=null;
 let ambientPhotosAvailable=false;
+let ambientActive;
 function updateTheme(){
   let theme=cfg.theme;
   if(theme==='auto'){
@@ -3215,7 +3216,7 @@ function openDisplaySettings(){
   if(!addDisplaySlider(screen,'Brightness','screen_brightness'))screen.append(E('small','','Available from a compatible display.'));
   body.append(screen);openSettingsApp('Display',body);paintAutoBrightness();
 }
-let refreshAmbientSetting,ambientActive,ambientTimer,ambientPhotoRequest;
+let refreshAmbientSetting,ambientTimer,ambientPhotoRequest;
 let ambientLastInput=Date.now(),ambientDark=false;
 const ambientPreferences=()=>cfg.ambient??={};
 function ambientNightTime(now,start,end){
@@ -3248,11 +3249,12 @@ function startAmbient(mode){
   const display=$('#ambient-display'),preferences=ambientPreferences(),readout=E('span','ambient-readout');
   const time=E('time','ambient-time'),caption=E('span','ambient-caption'),dial=E('span','ambient-dial');
   const hour=E('span','ambient-hand'),minute=E('span','ambient-hand minute'),photo=E('img','ambient-photo');
+  const previousFocus=document.activeElement;
   const surfaces=['#top','#pager','#settings-bar','#sheet','#wxo','#drw','#all-apps'].map(selector=>{
     const surface=$(selector),wasInert=surface.inert;
     surface.inert=true;return [surface,wasInert];
   });
-  const token={surfaces,previousFocus:document.activeElement};ambientActive=token;
+  const token={surfaces,previousFocus};ambientActive=token;
   let photos=[],position=-1,nextPhoto=0,catalogRetry=0;
   dial.append(hour,minute);readout.append(time,dial,caption);
   photo.alt='';photo.hidden=mode!=='photo';display.replaceChildren(photo,readout);
