@@ -5,9 +5,11 @@ import ipaddress
 import json
 import re
 import os
+import sqlite3
 import ssl
 import time
-from datetime import datetime, timedelta
+from contextlib import closing
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import urlsplit
 from xml.etree import ElementTree
@@ -31,6 +33,20 @@ CALENDAR_ENTITIES = frozenset(
     value.strip() for value in os.environ.get("HUB_CALENDAR_ENTITIES", "").split(",")
     if re.fullmatch(r"calendar\.[a-z0-9_]+", value.strip())
 )
+REMINDER_LISTS = {}
+for pair in os.environ.get("HUB_REMINDER_LISTS", "").split(","):
+    device_id, _, entity = pair.strip().partition("=")
+    if re.fullmatch(r"[0-9a-f]{32}", device_id) and re.fullmatch(r"todo\.[a-z0-9_]+", entity):
+        REMINDER_LISTS[device_id] = entity
+REMINDER_LISTS = {device: entity for device, entity in REMINDER_LISTS.items()
+                  if list(REMINDER_LISTS.values()).count(entity) == 1}
+IMMICH_URL = os.environ.get("HUB_IMMICH_URL", "").rstrip("/")
+IMMICH_KEY = os.environ.get("HUB_IMMICH_API_KEY", "")
+UUID_PATTERN = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", re.I)
+IMMICH_ALBUMS = tuple(dict.fromkeys(item.strip() for item in os.environ.get("HUB_IMMICH_ALBUMS", "").split(",")
+                                  if UUID_PATTERN.fullmatch(item.strip())))[:8]
+IMMICH_DISPLAYS = frozenset(item.strip() for item in os.environ.get("HUB_IMMICH_DISPLAYS", "").split(",")
+                            if re.fullmatch(r"[0-9a-f]{32}", item.strip()))
 INTERCOM_DISCOVERY = """
 {%- set found = namespace(devices=[]) -%}
 {%- set sound_entities = states.select | selectattr('entity_id', 'search', '_white_noise_layer_[12]$') | list -%}
@@ -79,7 +95,7 @@ def match_intercom_device(remote, devices):
                 continue
     return next(iter(matches)) if len(matches) == 1 else None
 
-async def discover_intercom_device(session, remote):
+async def discover_intercom_devices(session):
     try:
         async with session.post(
             HOST + "/api/template",
@@ -88,9 +104,13 @@ async def discover_intercom_device(session, remote):
             timeout=ClientTimeout(total=6),
         ) as response:
             response.raise_for_status()
-            return match_intercom_device(remote, json.loads(await response.text()))
+            devices = json.loads(await response.text())
+            return [device for device in devices if isinstance(device, list) and len(device) == 6] if isinstance(devices, list) else []
     except (ClientError, TimeoutError, ValueError):
-        return None
+        return []
+
+async def discover_intercom_device(session, remote):
+    return match_intercom_device(remote, await discover_intercom_devices(session))
 
 async def discover_intercom_source(session, remote):
     device = await discover_intercom_device(session, remote)
@@ -194,25 +214,10 @@ async def forecast_audio(request):
         async with ClientSession(timeout=ClientTimeout(total=90)) as session:
             authorization = {"Authorization": "Bearer " + TOKEN}
             device = await discover_intercom_device(session, request.remote)
-            async with session.post(
-                HOST + "/api/tts_get_url",
-                headers=authorization,
-                json={"engine_id": "tts.chatterbox_turbo", "message": message, "cache": True},
-                allow_redirects=False,
-            ) as result:
-                result.raise_for_status()
-                path = (await result.json()).get("path", "")
-            if not re.fullmatch(r"/api/tts_proxy/[A-Za-z0-9_.-]+", path):
-                raise web.HTTPBadGateway()
+            path = await tts_media_path(session, authorization, message)
             if device and isinstance(device[1], str) and re.fullmatch(r"assist_satellite\.[a-z0-9_]+", device[1]):
-                async with session.post(
-                    HOST + "/api/services/assist_satellite/announce",
-                    headers=authorization,
-                    json={"entity_id": device[1], "media_id": HOST + path, "preannounce": False},
-                    allow_redirects=False,
-                ) as announcement:
-                    announcement.raise_for_status()
-                    return web.Response(status=204)
+                await announce_on_satellite(session, authorization, device[1], path)
+                return web.Response(status=204)
             async with session.get(HOST + path, allow_redirects=False) as audio:
                 if audio.status != 200 or not audio.content_type.startswith("audio/"):
                     raise web.HTTPBadGateway()
@@ -224,6 +229,158 @@ async def forecast_audio(request):
                 return web.Response(body=bytes(chunks), content_type=audio.content_type,
                                     headers={"Cache-Control": "no-store"})
     except (ClientError, TimeoutError, ValueError):
+        raise web.HTTPBadGateway() from None
+
+async def tts_media_path(session, headers, message):
+    async with session.post(HOST + "/api/tts_get_url", headers=headers,
+                            json={"engine_id": "tts.chatterbox_turbo", "message": message, "cache": True},
+                            allow_redirects=False) as response:
+        response.raise_for_status()
+        path = (await response.json()).get("path", "")
+    if not isinstance(path, str) or not re.fullmatch(r"/api/tts_proxy/[A-Za-z0-9_.-]+", path):
+        raise ValueError("Invalid TTS media path")
+    return path
+
+async def announce_on_satellite(session, headers, entity, path):
+    async with session.post(HOST + "/api/services/assist_satellite/announce", headers=headers,
+                            json={"entity_id": entity, "media_id": HOST + path, "preannounce": False},
+                            allow_redirects=False) as response:
+        response.raise_for_status()
+
+def timed_reminders(items):
+    result = []
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        uid, title, due = (item.get(key) for key in ("uid", "summary", "due"))
+        if not all(isinstance(value, str) and value for value in (uid, title, due)):
+            continue
+        try:
+            when = datetime.fromisoformat(due)
+            if when.utcoffset() is None:
+                continue
+            millis = int(when.timestamp() * 1000)
+        except (ValueError, OverflowError, OSError):
+            continue
+        result.append({"id": uid, "title": title[:200], "due": millis})
+    return sorted(result, key=lambda item: item["due"])[:100]
+
+def reminder_action(data):
+    if not isinstance(data, dict):
+        raise web.HTTPBadRequest()
+    operation = data.get("operation")
+    uid = data.get("id")
+    if operation in ("edit", "delete", "dismiss") and (not isinstance(uid, str) or not 0 < len(uid) <= 256):
+        raise web.HTTPBadRequest()
+    if operation == "delete":
+        return "remove_item", {"item": uid}
+    if operation == "dismiss":
+        return "update_item", {"item": uid, "status": "completed"}
+    title, due = data.get("title"), data.get("due")
+    if (operation not in ("add", "edit") or not isinstance(title, str) or not 0 < len(title.strip()) <= 200
+            or type(due) is not int or not time.time() * 1000 < due < 4_102_444_800_000):
+        raise web.HTTPBadRequest()
+    when = datetime.fromtimestamp(due / 1000, timezone.utc).isoformat()
+    if operation == "edit":
+        return "update_item", {"item": uid, "rename": title.strip(), "due_datetime": when}
+    return "add_item", {"item": title.strip(), "due_datetime": when}
+
+REMINDER_DB = Path(os.environ.get("HUB_REMINDER_DB", "/data/reminder-deliveries.db"))
+
+def reminder_receipts(device_id):
+    with closing(sqlite3.connect(REMINDER_DB)) as database:
+        database.execute("CREATE TABLE IF NOT EXISTS delivery (device TEXT, uid TEXT, due INTEGER, "
+                         "PRIMARY KEY(device, uid, due))")
+        return set(database.execute("SELECT uid, due FROM delivery WHERE device = ?", (device_id,)))
+
+def save_reminder_receipt(device_id, item):
+    with closing(sqlite3.connect(REMINDER_DB)) as database, database:
+        database.execute("INSERT OR IGNORE INTO delivery VALUES (?, ?, ?)", (device_id, item["id"], item["due"]))
+
+async def fetch_timed_reminders(session, entity):
+    async with session.post(HOST + "/api/services/todo/get_items?return_response",
+                            json={"entity_id": entity, "status": "needs_action"},
+                            allow_redirects=False) as response:
+        response.raise_for_status()
+        data = (await response.json()).get("service_response", {})
+    return timed_reminders(data.get(entity, {}).get("items", []))
+
+async def scheduled_reminder(session, headers, device_id, satellite):
+    if not isinstance(satellite, str) or not re.fullmatch(r"assist_satellite\.[a-z0-9_]+", satellite):
+        return
+    try:
+        items = await fetch_timed_reminders(session, REMINDER_LISTS[device_id])
+        receipts = reminder_receipts(device_id)
+        now = time.time() * 1000
+        for item in items:
+            if item["due"] > now or (item["id"], item["due"]) in receipts:
+                continue
+            path = await tts_media_path(session, headers, "Reminder: " + item["title"])
+            await announce_on_satellite(session, headers, satellite, path)
+            save_reminder_receipt(device_id, item)
+            break
+    except (ClientError, TimeoutError, ValueError, sqlite3.Error):
+        return
+
+async def reminder_scheduler():
+    headers = {"Authorization": "Bearer " + TOKEN}
+    async with ClientSession(timeout=ClientTimeout(total=45), headers=headers) as session:
+        while True:
+            devices = await discover_intercom_devices(session)
+            targets = {}
+            for _, _, satellite, _, device_id, _ in devices:
+                if isinstance(device_id, str) and device_id in REMINDER_LISTS and isinstance(satellite, str):
+                    targets.setdefault(device_id, set()).add(satellite)
+            await asyncio.gather(*(scheduled_reminder(session, headers, device_id, next(iter(satellites)))
+                                   for device_id, satellites in targets.items() if len(satellites) == 1))
+            await asyncio.sleep(20)
+
+async def reminder_scheduler_context(app):
+    if not (REMINDER_LISTS and HOST and TOKEN):
+        yield
+        return
+    REMINDER_DB.parent.mkdir(parents=True, exist_ok=True)
+    task = asyncio.create_task(reminder_scheduler())
+    yield
+    task.cancel()
+    await asyncio.gather(task, return_exceptions=True)
+
+async def home_assistant_reminders(request):
+    authorize(request)
+    if not REMINDER_LISTS:
+        raise web.HTTPNotFound()
+    if request.method == "POST" and request.headers.get("Origin") != f"{request.scheme}://{request.host}":
+        raise web.HTTPForbidden()
+    headers = {"Authorization": "Bearer " + TOKEN}
+    try:
+        async with ClientSession(timeout=ClientTimeout(total=10), headers=headers) as session:
+            device = await discover_intercom_device(session, request.remote)
+            entity = REMINDER_LISTS.get(device[3]) if device else None
+            if not entity:
+                raise web.HTTPNotFound()
+            async with session.get(HOST + "/api/states/" + entity, allow_redirects=False) as response:
+                response.raise_for_status()
+                state = await response.json()
+            features = state.get("attributes", {}).get("supported_features", 0)
+            required = 1 | 2 | 4 | 32  # Create, delete, update and timed due dates.
+            if type(features) is not int or features & required != required:
+                raise web.HTTPConflict(text="This to-do list does not support timed reminders.")
+            if request.method == "POST":
+                try:
+                    service, data = reminder_action(await request.json())
+                except ValueError:
+                    raise web.HTTPBadRequest() from None
+                async with session.post(HOST + "/api/services/todo/" + service, json={"entity_id": entity, **data},
+                                        allow_redirects=False) as response:
+                    response.raise_for_status()
+                return web.Response(status=204)
+            receipts = reminder_receipts(device[3])
+            items = await fetch_timed_reminders(session, entity)
+            for item in items:
+                item["announced"] = (item["id"], item["due"]) in receipts
+            return web.json_response(items,
+                                     headers={"Cache-Control": "no-store"})
+    except (ClientError, TimeoutError, ValueError, sqlite3.Error):
         raise web.HTTPBadGateway() from None
 
 READ_REQUESTS = {
@@ -312,10 +469,13 @@ def allowed(message, caller=None):
                 or data.keys() != {"entity_id", "value"}):
             return False
         entity, value = data["entity_id"], data["value"]
-        return (isinstance(entity, str)
-                and bool(re.fullmatch(r"number\." + re.escape(caller)
-                    + r"_(?:screen_brightness|playback_(?:main|media|voice|alerts|feedback)_volume)", entity))
-                and type(value) in (int, float) and 0 <= value <= 100)
+        if type(value) not in (int, float) or not isinstance(entity, str):
+            return False
+        if entity == f"number.{caller}_detection_range":
+            return value in (1, 2, 3, 4, 5)
+        return (bool(re.fullmatch(r"number\." + re.escape(caller)
+                    + r"_(?:screen_brightness|screen_night_mode_below|playback_(?:main|media|voice|alerts|feedback)_volume)", entity))
+                and 0 <= value <= 100)
     if domain == "select":
         data = message.get("service_data")
         return (bool(caller) and service == "select_option"
@@ -326,6 +486,8 @@ def allowed(message, caller=None):
                     f"select.{caller}_screen_idle_clock_face",
                     f"select.{caller}_screen_night_mode",
                     f"select.{caller}_screen_night_mode_after",
+                    f"select.{caller}_screen_wake_gesture",
+                    f"select.{caller}_screen_clock_format",
                     f"select.{caller}_screen_screen_saver_next_photo_every",
                     f"select.{caller}_screen_screen_saver_photo_fit",
                     f"select.{caller}_screen_screen_saver_photo_transition",
@@ -338,6 +500,8 @@ def allowed(message, caller=None):
                 and data["entity_id"] in (
                     f"switch.{caller}_screen_auto_brightness",
                     f"switch.{caller}_screen_immich_photos",
+                    f"switch.{caller}_wake_on_motion",
+                    f"switch.{caller}_screen_weather_on_screen_saver",
                 ))
     if domain == "calendar":
         data = message.get("service_data")
@@ -579,7 +743,9 @@ async def socket(request):
                     if (isinstance(command, dict) and command.get("type") == "hub/display_identity"
                             and type(command.get("id")) is int and command.keys() == {"type", "id"}):
                         device = await discover_intercom_device(session, request.remote)
-                        identity = {"source": device[0], "device_id": device[3]} if device else None
+                        identity = {"source": device[0], "device_id": device[3],
+                                    "reminders_linked": device[3] in REMINDER_LISTS,
+                                    "ambient_photos": immich_enabled(device[3])} if device else None
                         await browser.send_json({"type": "result", "id": command["id"],
                                                  "success": True, "result": identity})
                         continue
@@ -727,8 +893,105 @@ async def news(request):
             feeds = await asyncio.gather(*(read_news_feed(session, feed) for feed in NEWS_FEEDS))
     return web.json_response(feeds)
 
+def immich_enabled(device):
+    if not device or device not in IMMICH_DISPLAYS or not IMMICH_KEY or not IMMICH_ALBUMS:
+        return False
+    try:
+        base = urlsplit(IMMICH_URL)
+        return (base.scheme == "https" and bool(base.hostname) and not (base.username or base.password
+                                                                        or base.query or base.fragment))
+    except ValueError:
+        return False
+
+ambient_cache = (0, [])
+ambient_lock = asyncio.Lock()
+ambient_devices = {}
+AMBIENT_HEADERS = {"Cache-Control": "no-store", "Cross-Origin-Resource-Policy": "same-origin"}
+
+async def authorized_ambient_device(request):
+    authorize(request)
+    if not IMMICH_DISPLAYS:
+        raise web.HTTPNotFound()
+    now = time.monotonic()
+    expiry, identity = ambient_devices.get(request.remote, (0, None))
+    if expiry <= now:
+        async with ClientSession(timeout=ClientTimeout(total=8)) as session:
+            device = await discover_intercom_device(session, request.remote)
+        identity = device[3] if device else None
+        if immich_enabled(identity):
+            if len(ambient_devices) >= 32:
+                ambient_devices.clear()
+            ambient_devices[request.remote] = (now + 45, identity)
+    if not immich_enabled(identity):
+        raise web.HTTPNotFound()
+
+def ambient_asset_ids(assets):
+    return list(dict.fromkeys(asset["id"] for asset in assets if isinstance(asset, dict)
+                              and asset.get("type") == "IMAGE" and isinstance(asset.get("id"), str)
+                              and UUID_PATTERN.fullmatch(asset["id"])))[:100]
+
+async def immich_album(session, album):
+    async with session.get(IMMICH_URL + "/api/albums/" + album, allow_redirects=False) as response:
+        if response.status != 200:
+            return None
+        data = await response.json()
+    assets = data.get("assets")
+    if not isinstance(assets, list):
+        async with session.post(IMMICH_URL + "/api/search/metadata", allow_redirects=False,
+                                json={"albumIds": [album], "type": "IMAGE", "size": 100}) as response:
+            if response.status != 200:
+                return None
+            result = await response.json()
+            assets = result.get("assets", {}).get("items", [])
+    return {"id": album, "name": str(data.get("albumName") or "Album")[:120],
+            "photos": ambient_asset_ids(assets)}
+
+async def ambient_catalog():
+    global ambient_cache
+    async with ambient_lock:
+        expiry, albums = ambient_cache
+        if time.monotonic() < expiry:
+            return albums
+        async with ClientSession(timeout=ClientTimeout(total=10), headers={"x-api-key": IMMICH_KEY}) as session:
+            results = await asyncio.gather(*(immich_album(session, album) for album in IMMICH_ALBUMS),
+                                           return_exceptions=True)
+        albums = [result for result in results if isinstance(result, dict)]
+        ambient_cache = (time.monotonic() + (300 if albums else 30), albums)
+        return albums
+
+async def ambient_album_list(request):
+    await authorized_ambient_device(request)
+    albums = await ambient_catalog()
+    if not albums:
+        raise web.HTTPBadGateway()
+    return web.json_response(albums, headers=AMBIENT_HEADERS)
+
+async def ambient_photo(request):
+    await authorized_ambient_device(request)
+    asset = request.match_info["asset"]
+    if not UUID_PATTERN.fullmatch(asset) or not any(asset in album["photos"] for album in await ambient_catalog()):
+        raise web.HTTPNotFound()
+    try:
+        async with ClientSession(timeout=ClientTimeout(total=10), headers={"x-api-key": IMMICH_KEY}) as session:
+            async with session.get(IMMICH_URL + "/api/assets/" + asset + "/thumbnail",
+                                   params={"size": "preview"}, allow_redirects=False) as result:
+                if result.status != 200 or result.content_type not in ("image/jpeg", "image/webp", "image/png"):
+                    raise web.HTTPBadGateway()
+                payload = bytearray()
+                async for chunk in result.content.iter_chunked(65536):
+                    payload.extend(chunk)
+                    if len(payload) > 4 * 1024 * 1024:
+                        raise web.HTTPBadGateway()
+                return web.Response(body=bytes(payload), content_type=result.content_type,
+                                    headers={**AMBIENT_HEADERS, "Cache-Control": "private, max-age=300"})
+    except (ClientError, TimeoutError):
+        raise web.HTTPBadGateway() from None
+
 app = web.Application()
+app.cleanup_ctx.append(reminder_scheduler_context)
 app.add_routes([web.get("/", index), web.get("/api/websocket", socket), web.get("/health", health), web.get("/api/news", news),
+                web.get("/api/reminders", home_assistant_reminders), web.post("/api/reminders", home_assistant_reminders),
+                web.get("/api/ambient/albums", ambient_album_list), web.get("/api/ambient/photo/{asset}", ambient_photo),
                 web.post("/api/weather-audio", forecast_audio), web.get("/api/calendar", calendar_events),
                 web.get("/api/sleep-sounds", sleep_sounds), web.post("/api/sleep-sounds", sleep_sounds)])
 if __name__ == "__main__":

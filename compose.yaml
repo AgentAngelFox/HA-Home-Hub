@@ -7,6 +7,11 @@ services:
       HUB_NAVIDROME_URL: "${HUB_NAVIDROME_URL:-}"
       HUB_JELLYFIN_URL: "${HUB_JELLYFIN_URL:-}"
       HUB_NEWS_FEEDS: "${HUB_NEWS_FEEDS:-}"
+      HUB_REMINDER_LISTS: "${HUB_REMINDER_LISTS:-}"
+      HUB_IMMICH_URL: "${HUB_IMMICH_URL:-}"
+      HUB_IMMICH_API_KEY: "${HUB_IMMICH_API_KEY:-}"
+      HUB_IMMICH_ALBUMS: "${HUB_IMMICH_ALBUMS:-}"
+      HUB_IMMICH_DISPLAYS: "${HUB_IMMICH_DISPLAYS:-}"
       HA_URL: "${HA_URL:?Configure the Home Assistant URL}"
       HA_ACCESS_TOKEN: "${HA_ACCESS_TOKEN:?Configure the Home Assistant credential}"
       HUB_LAN_NETWORKS: "${HUB_LAN_NETWORKS:?Configure the allowed LAN subnet}"
@@ -16,4 +21,8 @@ services:
       HUB_MUSIC_ASSISTANT_URL: "${HUB_MUSIC_ASSISTANT_URL:-}"
       HUB_SECURITY_ENTITY: "${HUB_SECURITY_ENTITY:-}"
       HUB_SECURITY_PIN: "${HUB_SECURITY_PIN:-}"
+    volumes:
+      - reminder-data:/data
     restart: unless-stopped
+volumes:
+  reminder-data:

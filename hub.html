@@ -601,6 +601,24 @@ input[type=range]{width:100%;height:2rem;accent-color:#f9ab00}
 #privacy-notice[hidden]{display:none}
 #reminder-notice{position:fixed;z-index:999;inset:4rem 1.2rem auto;margin-inline:auto;max-width:34rem;padding:1rem}
 #reminder-notice[hidden]{display:none}
+#ambient-display{position:fixed;inset:0;z-index:990;width:100%;height:100%;display:grid;place-items:center;background:#151a23;color:#f2f4f8;overflow:hidden}
+#ambient-display[hidden]{display:none}
+#ambient-display [hidden]{display:none}
+#ambient-display[data-mode=dim]{background:#000;color:#888}
+.ambient-photo{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;opacity:0}
+.ambient-photo[data-ready]{opacity:1}
+#ambient-display[data-fit=contain] .ambient-photo{object-fit:contain}
+#ambient-display[data-transition=fade] .ambient-photo{transition:opacity .5s ease}
+#ambient-display[data-dim-photo] .ambient-photo[data-ready]{opacity:.36}
+.ambient-readout{position:relative;display:grid;gap:.35rem;justify-items:center}
+.ambient-time{font-size:clamp(3rem,24vmin,12rem);line-height:1;font-variant-numeric:tabular-nums}
+.ambient-caption{font-size:clamp(1rem,4vmin,2rem)}
+#ambient-display[data-photo-ready] .ambient-readout{position:absolute;inset:auto auto 7% 6%;justify-items:start;text-shadow:0 2px 12px #000,0 1px 3px #000}
+#ambient-display[data-photo-ready] .ambient-time{font-size:clamp(2.5rem,12vmin,6rem)}
+.ambient-dial{position:relative;width:min(56vmin,22rem);aspect-ratio:1;border:.18rem solid currentColor;border-radius:50%}
+.ambient-hand{height:30%;width:2%;position:absolute;bottom:50%;left:49%;border-radius:3rem;background:currentColor;transform-origin:center bottom}
+.ambient-hand.minute{height:42%;width:1%;left:49.5%}
+@media(prefers-reduced-motion:reduce){#ambient-display[data-transition=fade] .ambient-photo{transition:none}}
 #reminder-notice strong,.reminder-list strong{display:block;overflow-wrap:anywhere}
 .reminder-list{display:grid;gap:.75rem;max-width:40rem;margin:auto}
 .reminder-list article{padding:1rem}
@@ -612,6 +630,7 @@ input[type=range]{width:100%;height:2rem;accent-color:#f9ab00}
 <body>
 <div id="privacy-notice" role="status" hidden></div>
 <aside id="reminder-notice" class="card" aria-label="Reminder" hidden></aside>
+<button id="ambient-display" type="button" aria-label="Return to the Hub" hidden></button>
 <header id="top">
   <button id="ast" aria-label="Assistant"><i style="background:#4285f4"></i><i style="background:#ea4335"></i><i style="background:#fbbc04"></i><i style="background:#34a853"></i></button>
   <nav id="tabs"></nav>
@@ -705,6 +724,7 @@ const roomLights=()=>{
 const part=(h=new Date().getHours())=>h<5?'night':h<12?'morning':h<19?'afternoon':h<22?'evening':'night';
 let alarmSource=null, ringingAlarm=null, echoTimerSupported=false;
 let localDisplayId=null;
+let ambientPhotosAvailable=false;
 function updateTheme(){
   let theme=cfg.theme;
   if(theme==='auto'){
@@ -793,7 +813,7 @@ function connect(){
         if(domain==='lock')refreshLockView?.(d.entity_id);
         if(domain==='binary_sensor')showPrivacyNotice(d);
         if(domain==='switch'&&d.entity_id.endsWith('_screen_auto_brightness'))paintAutoBrightness();
-        if(domain==='select'||domain==='switch')refreshAmbientSetting?.(d.entity_id);
+        if(['select','switch','number'].includes(domain))refreshAmbientSetting?.(d.entity_id);
         refreshRoomTile?.(d.entity_id);
         refreshEntityDetails?.(d.entity_id);
         refreshDeviceCard?.(d.entity_id);
@@ -807,7 +827,7 @@ function connect(){
            (domain==='weather'&&$('#wxo').classList.contains('open')))rr();
       }else if(/^esphome\.alarm_(ringing|stopped|snoozed)$/.test(m.event.event_type)){
         const alarm=m.event.data;
-        if(m.event.event_type==='esphome.alarm_ringing')ringingAlarm=alarm;
+        if(m.event.event_type==='esphome.alarm_ringing'){ringingAlarm=alarm;stopAmbient()}
         else if(ringingAlarm?.id===alarm.id)ringingAlarm=null;
         if(cur===0)drawDay();
       }}};
@@ -852,6 +872,10 @@ async function init(connection){
   if(ws!==connection||ws.readyState!==WebSocket.OPEN)return;
   localDisplayId=identity?.device_id||null;
   alarmSource=source;
+  ambientPhotosAvailable=identity?.ambient_photos===true;
+  linkedReminderList=identity?.reminders_linked===true;
+  if(linkedReminderList)void refreshLinkedReminders();
+  else linkedReminders=[];
   reminderRouteReady=true;
   checkReminders();
   paintAutoBrightness();
@@ -872,13 +896,16 @@ const ambientSettings=[
   ['Native clock face','screen_idle_clock_face'],
   ['Low-light behavior','screen_night_mode'],
   ['Start night mode after','screen_night_mode_after'],
+  ['Wake gesture','screen_wake_gesture'],
+  ['Clock format','screen_clock_format'],
   ['Next photo after','screen_screen_saver_next_photo_every'],
   ['Photo fit','screen_screen_saver_photo_fit'],
   ['Photo transition','screen_screen_saver_photo_transition']
 ];
-const relevant=(id,state)=>stateDomains.has(dom(id))||((dom(id)==='sensor'&&(['illuminance','battery'].includes(state?.attributes.device_class)||/_(?:ssid|wifi_signal|ip_address)$/.test(id)))||(dom(id)==='number'&&/_(?:screen_brightness|playback_(?:main|media|voice|alerts|feedback)_volume)$/.test(id)))||(dom(id)==='select'&&ambientSettings.some(([,suffix])=>id.endsWith('_'+suffix)));
+const relevant=(id,state)=>stateDomains.has(dom(id))||((dom(id)==='sensor'&&(['illuminance','battery'].includes(state?.attributes.device_class)||/_(?:ssid|wifi_signal|ip_address)$/.test(id)))||(dom(id)==='number'&&/_(?:screen_brightness|screen_night_mode_below|detection_range|playback_(?:main|media|voice|alerts|feedback)_volume)$/.test(id)))||(dom(id)==='select'&&ambientSettings.some(([,suffix])=>id.endsWith('_'+suffix)));
 const compactState=s=>({entity_id:s.entity_id,state:s.state,attributes:s.attributes});
 function drawAll(){
+  if(ambientActive)return;
   if(cur===0)drawDay();
   if(cur===1)drawTiles();
   if(cur===2)drawNP();
@@ -902,6 +929,7 @@ function tabsDraw(){
 }
 function refreshVisibleDashboard(){
   if(document.hidden)return;
+  if(ambientActive)return;
   tabsDraw();updateTheme();
   if(built&&cur===0)drawDay();
 }
@@ -1006,6 +1034,7 @@ const calendarTime=date=>date.toLocaleTimeString([], {hour:'numeric',minute:'2-d
 let recentCalendarEvent;
 const reminderStorageKey='lanovoReminders';
 let reminders=[];
+let linkedReminderList=false,linkedReminders=[],linkedReminderRequest,refreshReminderList,linkedReminderUnavailable=false;
 let reminderRouteReady=false,reminderAudioPending=false;
 const reminderRouteDeadline=Date.now()+15000;
 try{
@@ -1013,6 +1042,50 @@ try{
   if(Array.isArray(saved))reminders=saved.filter(item=>typeof item?.id==='string'&&
     typeof item.title==='string'&&Number.isFinite(item.due)).slice(0,100);
 }catch{}
+const allReminders=()=>[...reminders,...linkedReminders];
+function refreshLinkedReminders(){
+  if(!linkedReminderList)return;
+  if(linkedReminderRequest)return linkedReminderRequest;
+  linkedReminderRequest=(async()=>{
+    const previous=JSON.stringify(linkedReminders),wasUnavailable=linkedReminderUnavailable;
+    try{
+      const response=await fetch('/api/reminders');
+      if(!response.ok)throw new Error('Reminder list unavailable');
+      const data=await response.json();
+      if(!linkedReminderList)return;
+      if(!Array.isArray(data))throw new Error('Invalid reminder list');
+      linkedReminders=data.map(item=>({...item,linked:true}));
+      linkedReminderUnavailable=false;
+    }catch{linkedReminderUnavailable=true}
+    finally{
+      linkedReminderRequest=undefined;
+      if(previous!==JSON.stringify(linkedReminders)||wasUnavailable!==linkedReminderUnavailable){
+        paintReminderNotice();refreshReminderList?.();
+      }
+    }
+  })();
+  return linkedReminderRequest;
+}
+async function changeLinkedReminder(data){
+  try{
+    const response=await fetch('/api/reminders',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)});
+    if(!response.ok)return false;
+    await linkedReminderRequest;
+    await refreshLinkedReminders();
+    return true;
+  }catch{return false}
+}
+function writeReminder(title,due,item){
+  if(!title||!Number.isFinite(due)||due<=Date.now())return false;
+  if(item?.linked||!item&&linkedReminderList){
+    return changeLinkedReminder({operation:item?'edit':'add',id:item?.id,title,due});
+  }
+  return saveReminder(title,due,item?.id);
+}
+function clearReminder(item){
+  if(!item.linked)return removeReminder(item.id);
+  return changeLinkedReminder({operation:item.announced?'dismiss':'delete',id:item.id});
+}
 function storeReminders(items){
   try{localStorage[reminderStorageKey]=JSON.stringify(items)}
   catch{return false}
@@ -1031,12 +1104,16 @@ function removeReminder(id){
 }
 function paintReminderNotice(){
   const notice=$('#reminder-notice');
-  const next=reminders.filter(item=>item.announced).sort((a,b)=>a.due-b.due)[0];
+  const next=allReminders().filter(item=>item.announced).sort((a,b)=>a.due-b.due)[0];
   notice.hidden=!next;
   if(!next){notice.replaceChildren();return}
+  stopAmbient();
   const message=E('strong'),dismiss=E('button','ob','Dismiss');
   message.textContent=next.title;message.setAttribute('role','status');
-  dismiss.type='button';dismiss.onclick=()=>removeReminder(next.id);
+  dismiss.type='button';dismiss.onclick=async()=>{
+    dismiss.disabled=true;
+    if(!await clearReminder(next)){dismiss.disabled=false;message.textContent='Could not dismiss: '+next.title}
+  };
   notice.replaceChildren(message,dismiss);
 }
 async function announceReminder(title){
@@ -1075,27 +1152,36 @@ function checkReminders(now=Date.now()){
   const next=due[0];
   if(!storeReminders(reminders.map(item=>item===next?{...item,announced:true}:item)))return;
   paintReminderNotice();
+  refreshReminderList?.();
   reminderAudioPending=true;
   Promise.resolve(announceReminder(next.title)).catch(()=>{}).finally(()=>{reminderAudioPending=false});
 }
 function openReminders(){
   const list=E('div','reminder-list'),add=E('button','ob','Add reminder');
   add.type='button';add.onclick=()=>openReminderEditor();
-  list.append(add);
-  if(!reminders.length)list.append(E('p','','No reminders on this display.'));
-  for(const item of [...reminders].sort((a,b)=>a.due-b.due)){
-    const row=E('article','card'),title=E('strong'),date=E('p'),actions=E('div','qs');
-    title.textContent=item.title;
-    date.textContent=(item.announced?'Due · ':'')+new Date(item.due).toLocaleString();
-    const edit=E('button','ob','Edit'),remove=E('button','ob',item.announced?'Dismiss':'Delete');
-    edit.type=remove.type='button';edit.onclick=()=>openReminderEditor(item);
-    remove.onclick=()=>{
-      if(removeReminder(item.id))openReminders();
-      else date.textContent='Could not save the change.';
-    };
-    actions.append(edit,remove);row.append(title,date,actions);list.append(row);
-  }
-  openSheet('Reminders',list);
+  const render=()=>{
+    list.replaceChildren(add);
+    if(linkedReminderUnavailable)list.append(E('p','','Home Assistant reminders are unavailable.'));
+    const items=allReminders().sort((a,b)=>a.due-b.due);
+    if(!items.length)list.append(E('p','','No reminders on this display.'));
+    for(const item of items){
+      const row=E('article','card'),title=E('strong'),date=E('p'),actions=E('div','qs');
+      title.textContent=item.title;
+      date.textContent=(item.announced?'Due · ':'')+new Date(item.due).toLocaleString()+(item.linked?' · Home Assistant':'');
+      const edit=E('button','ob','Edit'),remove=E('button','ob',item.announced?'Dismiss':'Delete');
+      edit.type=remove.type='button';edit.onclick=()=>openReminderEditor(item);
+      remove.onclick=async()=>{
+        remove.disabled=true;
+        if(await clearReminder(item))refreshReminderList?.();
+        else {remove.disabled=false;date.textContent='Could not save the change.'}
+      };
+      actions.append(edit,remove);row.append(title,date,actions);list.append(row);
+    }
+  };
+  render();
+  openSheet('Reminders',list,()=>{refreshReminderList=undefined});
+  refreshReminderList=render;
+  void refreshLinkedReminders();
 }
 function openReminderEditor(item){
   const form=E('form','calendar-add-form'),title=E('input'),date=E('input'),time=E('input');
@@ -1112,10 +1198,16 @@ function openReminderEditor(item){
     const label=E('label','',caption);label.append(input);form.append(label);
   }
   form.append(saveButton,status);
-  form.onsubmit=event=>{
+  form.onsubmit=async event=>{
     event.preventDefault();
-    if(!saveReminder(title.value.trim(),new Date(date.value+'T'+time.value).getTime(),item?.id)){
-      status.textContent='Could not save. Check that the reminder has a title and a future time.';return;
+    if(saveButton.disabled)return;
+    saveButton.disabled=true;
+    const revision=sheetRevision;
+    const saved=await writeReminder(title.value.trim(),new Date(date.value+'T'+time.value).getTime(),item);
+    if(revision!==sheetRevision)return;
+    saveButton.disabled=false;
+    if(!saved){
+      status.textContent='Could not save. Check the title, future time, and reminder connection.';return;
     }
     paintReminderNotice();openReminders();
   };
@@ -1132,15 +1224,18 @@ function browserReminder(text){
   }
   due.setHours(hours,Number(minute||0),0,0);
   if(day?.trim().toLowerCase()==='tomorrow'||(!day&&due<=now))due.setDate(due.getDate()+1);
-  return saveReminder(title.trim(),due.getTime())?'Reminder set for '+due.toLocaleString()+'.':'Could not set the reminder. Check the time.';
+  const reply=saved=>saved?'Reminder set for '+due.toLocaleString()+'.':'Could not set the reminder. Check the time and reminder connection.';
+  const saved=writeReminder(title.trim(),due.getTime());
+  return typeof saved==='boolean'?reply(saved):saved.then(reply);
 }
 if(reminders.some(item=>item.announced))paintReminderNotice();
 setInterval(checkReminders,1000);
 function checkResumedReminders(){
-  if(!document.hidden)checkReminders();
+  if(!document.hidden){checkReminders();void refreshLinkedReminders()}
 }
 document.addEventListener('visibilitychange',checkResumedReminders);
 window.addEventListener?.('pageshow',checkResumedReminders);
+setInterval(()=>{if(!document.hidden)void refreshLinkedReminders()},30000);
 const writableCalendars=()=>ids(['calendar']).filter(id=>(S[id].attributes.supported_features&1)&&
   (!fullCalendars.length||fullCalendars.includes(id)));
 function openCalendarAdd(back){
@@ -1517,7 +1612,7 @@ function expireTimers(now){
     timer.end=0;timer.remaining=0;
     if(!timer.echoId)timer.chimePending=true;
   }
-  if(expired.length)syncTimers();
+  if(expired.length){syncTimers();stopAmbient()}
 }
 document.addEventListener('click',()=>{
   if(timers.some(timer=>!timer.echoId&&(timer.end||timer.chimePending)))enableTimerAudio();
@@ -2896,7 +2991,7 @@ function assist(){
         return;
       }
       const [r]=await Promise.all([
-        (()=>{const reminder=browserReminder(t);return reminder?{response:{speech:{plain:{speech:reminder}}},conversation_id:cid}:
+        (async()=>{const reminder=await browserReminder(t);return reminder?{response:{speech:{plain:{speech:reminder}}},conversation_id:cid}:
           send({type:'conversation/process',text:t,language:'en',conversation_id:cid})})(),
         accepted?playCue('accepted'):undefined
       ]);
@@ -3054,14 +3149,18 @@ function displaySetting(suffix,domain){
   return Object.keys(S).find(id=>dom(id)===domain&&id.endsWith('_'+suffix)&&available(id)&&
     [reg[id]?.device_id,reg[id]?.parent_id].includes(device.id));
 }
-function addDisplaySlider(section,label,suffix){
+function addDisplaySlider(section,label,suffix,{min=0,max=100,unit='%',updates}={}){
   const id=displaySetting(suffix,'number');
   if(!id||id!=='number.'+alarmSource+'_'+suffix)return false;
   const wrapper=E('label'),caption=E('span'),slider=E('input'),status=E('small');
-  slider.type='range';slider.min='0';slider.max='100';slider.step='1';slider.value=S[id].state;
+  slider.type='range';slider.min=min;slider.max=max;slider.step=S[id].attributes.step||1;slider.value=S[id].state;
   slider.setAttribute('aria-label',label);status.setAttribute('role','status');
-  const paint=()=>{caption.textContent=label+' · '+slider.value+'%'};
+  const paint=()=>{caption.textContent=label+' · '+slider.value+unit};
   paint();slider.oninput=paint;
+  updates?.set(id,()=>{
+    slider.disabled=!available(id);
+    if(available(id)){slider.value=S[id].state;paint()}
+  });
   slider.onchange=async()=>{
     status.textContent='Saving…';slider.disabled=true;
     const result=await send({type:'call_service',domain:'number',service:'set_value',
@@ -3116,32 +3215,225 @@ function openDisplaySettings(){
   if(!addDisplaySlider(screen,'Brightness','screen_brightness'))screen.append(E('small','','Available from a compatible display.'));
   body.append(screen);openSettingsApp('Display',body);paintAutoBrightness();
 }
-let refreshAmbientSetting;
+let refreshAmbientSetting,ambientActive,ambientTimer,ambientPhotoRequest;
+let ambientLastInput=Date.now(),ambientDark=false;
+const ambientPreferences=()=>cfg.ambient??={};
+function ambientNightTime(now,start,end){
+  const parse=value=>/^(?:[01][0-9]|2[0-3]):[0-5][0-9]$/.test(value||'')?Number(value.substring(0,2))*60+Number(value.substring(3)):null;
+  const from=parse(start),to=parse(end),minute=now.getHours()*60+now.getMinutes();
+  if(from===null||to===null||from===to)return false;
+  return from<to?minute>=from&&minute<to:minute>=from||minute<to;
+}
+function ambientLowLight(now,preferences){
+  const device=localDisplay();
+  const lux=Object.values(S).find(item=>item.attributes?.device_class==='illuminance'&&
+    [reg[item.entity_id]?.device_id,reg[item.entity_id]?.parent_id].includes(device?.id)&&device&&available(item.entity_id));
+  const thresholdId=displaySetting('screen_night_mode_below','number');
+  const threshold=thresholdId?Number(S[thresholdId]?.state):5;
+  ambientDark=Boolean(lux)&&Number(lux.state)<threshold+(ambientDark?2:0);
+  return ambientDark||ambientNightTime(now,preferences.nightStart,preferences.nightEnd);
+}
+function stopAmbient(){
+  if(!ambientActive)return;
+  const {surfaces,previousFocus}=ambientActive;
+  ambientActive=null;clearInterval(ambientTimer);ambientPhotoRequest?.abort();
+  ambientPhotoRequest=undefined;
+  const display=$('#ambient-display');display.hidden=true;display.replaceChildren();
+  for(const [surface,wasInert] of surfaces)surface.inert=wasInert;
+  ambientLastInput=Date.now();
+  if(!document.hidden){drawAll();tabsDraw();previousFocus?.focus({preventScroll:true})}
+}
+function startAmbient(mode){
+  if(ambientActive)return;
+  const display=$('#ambient-display'),preferences=ambientPreferences(),readout=E('span','ambient-readout');
+  const time=E('time','ambient-time'),caption=E('span','ambient-caption'),dial=E('span','ambient-dial');
+  const hour=E('span','ambient-hand'),minute=E('span','ambient-hand minute'),photo=E('img','ambient-photo');
+  const surfaces=['#top','#pager','#settings-bar','#sheet','#wxo','#drw','#all-apps'].map(selector=>{
+    const surface=$(selector),wasInert=surface.inert;
+    surface.inert=true;return [surface,wasInert];
+  });
+  const token={surfaces,previousFocus:document.activeElement};ambientActive=token;
+  let photos=[],position=-1,nextPhoto=0,catalogRetry=0;
+  dial.append(hour,minute);readout.append(time,dial,caption);
+  photo.alt='';photo.hidden=mode!=='photo';display.replaceChildren(photo,readout);
+  display.removeAttribute('data-photo-ready');display.hidden=false;
+  display.focus({preventScroll:true});
+  display.dataset.mode=mode;display.dataset.fit=preferences.fit||'cover';
+  display.dataset.transition=preferences.transition||'fade';display.onclick=stopAmbient;
+  photo.onload=()=>{
+    if(ambientActive!==token)return;
+    photo.dataset.ready='';
+    if(!photo.hidden)display.dataset.photoReady='';
+  };
+  photo.onerror=()=>{
+    if(ambientActive!==token)return;
+    photo.removeAttribute('data-ready');display.removeAttribute('data-photo-ready');
+  };
+  const loadAlbums=async()=>{
+    if(!ambientPhotosAvailable||ambientPhotoRequest||Date.now()<catalogRetry)return;
+    const request=new AbortController();ambientPhotoRequest=request;catalogRetry=Date.now()+300000;
+    try{
+      const result=await fetch('/api/ambient/albums',{signal:request.signal});
+      if(!result.ok)return;
+      const albums=await result.json();
+      if(ambientActive!==token)return;
+      const selected=new Set(preferences.albums||[]);
+      photos=[...new Set(albums.filter(album=>selected.has(album.id)).flatMap(album=>album.photos))];
+      if(position>=photos.length)position=-1;
+    }catch{}
+    finally{if(ambientPhotoRequest===request)ambientPhotoRequest=undefined}
+  };
+  const paint=()=>{
+    const now=new Date(),dark=ambientLowLight(now,preferences),low=dark&&preferences.lowLight==='clock';
+    const showPhoto=mode==='photo'&&!low;
+    display.dataset.mode=low||mode==='dim'?'dim':mode;
+    display.toggleAttribute('data-dim-photo',showPhoto&&dark&&preferences.lowLight==='dim-photo');
+    display.toggleAttribute('data-photo-ready',showPhoto&&photo.hasAttribute('data-ready'));
+    photo.hidden=!showPhoto;
+    const analog=mode==='analog'&&!low;
+    const photoReady=showPhoto&&photo.hasAttribute('data-ready');
+    readout.hidden=photoReady&&preferences.showTime===false&&preferences.showDate===false&&preferences.showWeather===false;
+    time.hidden=analog||photoReady&&preferences.showTime===false;
+    dial.hidden=!analog;
+    const format={hour:'numeric',minute:'2-digit'};
+    if(preferences.clockFormat==='24')format.hour12=false;
+    if(preferences.clockFormat==='12')format.hour12=true;
+    time.textContent=now.toLocaleTimeString([],format);
+    hour.style.transform='rotate('+((now.getHours()%12)*30+now.getMinutes()*.5)+'deg)';
+    minute.style.transform='rotate('+now.getMinutes()*6+'deg)';
+    const details=[];
+    if(!low&&mode!=='dim'&&preferences.showDate!==false)details.push(now.toLocaleDateString([], {weekday:'short',month:'short',day:'numeric'}));
+    const weather=S[wxId()]?.attributes;
+    if(!low&&mode!=='dim'&&preferences.showWeather!==false&&Number.isFinite(weather?.temperature))details.push(Math.round(weather.temperature)+'°');
+    caption.textContent=details.join(' · ');
+    if(!showPhoto)return;
+    void loadAlbums();
+    if(!photos.length||Date.now()<nextPhoto)return;
+    const length=photos.length;
+    position=preferences.order==='random'&&length>1?(position+1+Math.floor(Math.random()*(length-1)))%length:(position+1)%length;
+    nextPhoto=Date.now()+(Number(preferences.interval)||30)*1000;
+    photo.removeAttribute('data-ready');display.removeAttribute('data-photo-ready');
+    photo.src='/api/ambient/photo/'+encodeURIComponent(photos[position]);
+  };
+  paint();ambientTimer=setInterval(paint,3000);
+}
+function checkAmbientIdle(){
+  const preferences=cfg.ambient;
+  if(document.hidden||ambientActive||!built||!preferences||!['digital','analog','dim','photo'].includes(preferences.mode))return;
+  if(Date.now()-ambientLastInput<(Number(preferences.idle)||120)*1000)return;
+  if($('#sheet.open')||$('#drw.open')||$('#wxo.open')||$('#all-apps.open')||!$('#reminder-notice').hidden||ringingAlarm)return;
+  startAmbient(preferences.mode);
+}
+for(const event of ['pointerdown','keydown','wheel'])document.addEventListener(event,()=>{ambientLastInput=Date.now()},{passive:true});
+document.addEventListener('keydown',event=>{
+  if(ambientActive&&event.key==='Escape'){event.preventDefault();stopAmbient()}
+});
+document.addEventListener('visibilitychange',()=>{if(document.hidden)stopAmbient();else ambientLastInput=Date.now()});
+setInterval(checkAmbientIdle,5000);
+
+function hubAmbientSettings(panel){
+  const settings=settingSection('Hub ambient display','Choose what the Hub shows when idle. The native settings below control hardware sleep and wake.');
+  const preferences=ambientPreferences();
+  const choice=(section,label,key,options,fallback)=>{
+    const group=E('div','qs');group.setAttribute('role','group');group.setAttribute('aria-label',label);
+    for(const [title,value] of options){
+      const button=E('button','ob');button.textContent=title;button.type='button';
+      button.setAttribute('aria-pressed',String((preferences[key]??fallback)===value));
+      button.onclick=()=>{preferences[key]=value;save();for(const control of group.children)control.setAttribute('aria-pressed',String(control===button))};
+      group.append(button);
+    }
+    const heading=E('p');heading.textContent=label;section.append(heading,group);
+  };
+  const modes=[['Keep Hub visible','off'],['Digital clock','digital'],['Analog clock','analog'],['Low-light clock','dim']];
+  if(ambientPhotosAvailable)modes.push(['Immich Photo Frame','photo']);
+  choice(settings,'Idle mode','mode',modes,'off');
+  choice(settings,'Idle timeout','idle',[['30 seconds',30],['1 minute',60],['2 minutes',120],['5 minutes',300]],120);
+  choice(settings,'Time format','clockFormat',[['Automatic','auto'],['12-hour','12'],['24-hour','24']],'auto');
+  choice(settings,'When dark','lowLight',[['Keep mode','normal'],['Dim photos','dim-photo'],['Low-light clock','clock']],'normal');
+  const preview=E('button','ob','Preview ambient display');preview.type='button';
+  preview.onclick=()=>startAmbient(preferences.mode&&preferences.mode!=='off'?preferences.mode:'digital');
+  settings.append(preview);panel.append(settings);
+  const schedule=settingSection('Night schedule','Optional. Use 24-hour local time.');
+  const form=E('form','calendar-add-form'),start=E('input'),end=E('input'),status=E('small');
+  for(const [label,input,key] of [['Start',start,'nightStart'],['End',end,'nightEnd']]){
+    const field=E('label','',label);
+    input.placeholder='HH:MM';input.maxLength=5;input.pattern='([01][0-9]|2[0-3]):[0-5][0-9]';
+    input.value=preferences[key]||'';field.append(input);form.append(field);
+  }
+  status.setAttribute('role','status');
+  form.append(E('button','ob','Save schedule'),status);
+  form.onsubmit=event=>{
+    event.preventDefault();
+    if(Boolean(start.value)!==Boolean(end.value)||start.value&&start.value===end.value){
+      status.textContent='Enter two different times or clear both fields.';return;
+    }
+    preferences.nightStart=start.value;preferences.nightEnd=end.value;save();
+    status.textContent=start.value?'Schedule saved.':'Schedule cleared.';
+  };
+  schedule.append(form);panel.append(schedule);
+  if(!ambientPhotosAvailable)return;
+  const albums=settingSection('Photo Frame albums'),choices=E('div','qs'),state=E('small','','Loading albums…');
+  albums.append(state,choices);
+  choice(albums,'Photo order','order',[['Sequential','sequential'],['Random','random']],'sequential');
+  choice(albums,'Change photo after','interval',[['15 seconds',15],['30 seconds',30],['1 minute',60]],30);
+  choice(albums,'Photo fit','fit',[['Fill screen','cover'],['Show entire photo','contain']],'cover');
+  choice(albums,'Transition','transition',[['Fade','fade'],['None','none']],'fade');
+  for(const [label,key] of [['Clock','showTime'],['Date','showDate'],['Weather','showWeather']]){
+    choice(albums,label,key,[['Show',true],['Hide',false]],true);
+  }
+  panel.append(albums);
+  fetch('/api/ambient/albums').then(result=>{
+    if(!result.ok)throw new Error('Could not load albums');
+    return result.json();
+  }).then(items=>{
+    state.textContent=items.length?'Choose one or more albums.':'No albums available.';
+    for(const album of items){
+      const button=E('button','ob');button.textContent=album.name;button.type='button';
+      button.setAttribute('aria-pressed',String((preferences.albums||[]).includes(album.id)));
+      button.onclick=()=>{
+        const selected=new Set(preferences.albums||[]);
+        if(selected.has(album.id))selected.delete(album.id);else selected.add(album.id);
+        preferences.albums=[...selected];save();button.setAttribute('aria-pressed',String(selected.has(album.id)));
+      };
+      choices.append(button);
+    }
+  }).catch(()=>{state.textContent='Could not load Immich albums.'});
+}
 function openAmbientSettings(){
   const panel=E('div','settings-app'),updates=new Map();
-  const immich=displaySetting('screen_immich_photos','switch');
-  if(immich==='switch.'+alarmSource+'_screen_immich_photos'){
-    const section=settingSection('Immich photos','Uses the photo source already configured on this display.');
+  hubAmbientSettings(panel);
+  for(const [label,suffix,description] of [
+    ['Immich photos','screen_immich_photos','Uses the photo source already configured on this display.'],
+    ['Wake on motion','wake_on_motion','Uses motion detection on this display.'],
+    ['Weather on screen saver','screen_weather_on_screen_saver','Shows weather on the native screen saver.']
+  ]){
+    const id=displaySetting(suffix,'switch');
+    if(id!=='switch.'+alarmSource+'_'+suffix)continue;
+    const section=settingSection(label,description);
     const toggle=E('button','ob'),status=E('small');
     toggle.type='button';toggle.setAttribute('role','switch');status.setAttribute('role','status');
     let pending=false;
     const paint=()=>{
-      const enabled=S[immich]?.state==='on';
-      toggle.textContent=available(immich)?(enabled?'Immich · On':'Immich · Off'):'Immich · Unavailable';
+      const enabled=S[id]?.state==='on';
+      toggle.textContent=label+' · '+(available(id)?(enabled?'On':'Off'):'Unavailable');
       toggle.setAttribute('aria-checked',String(enabled));
-      toggle.disabled=pending||!available(immich);
+      toggle.disabled=pending||!available(id);
     };
     toggle.onclick=async()=>{
-      if(pending||!available(immich))return;
+      if(pending||!available(id))return;
       pending=true;paint();
-      const service=S[immich].state==='on'?'turn_off':'turn_on';
-      const result=await send({type:'call_service',domain:'switch',service,service_data:{entity_id:immich}},true);
+      const service=S[id].state==='on'?'turn_off':'turn_on';
+      const result=await send({type:'call_service',domain:'switch',service,service_data:{entity_id:id}},true);
       pending=false;paint();
-      status.textContent=result?.success?'':'Could not change Immich photos.';
+      status.textContent=result?.success?'':'Could not change this setting.';
     };
-    updates.set(immich,paint);paint();
+    updates.set(id,paint);paint();
     section.append(toggle,status);panel.append(section);
   }
+  const sensors=settingSection('Ambient sensors');
+  const light=addDisplaySlider(sensors,'Night mode light threshold','screen_night_mode_below',{unit:' lx',updates});
+  const motion=addDisplaySlider(sensors,'Motion sensitivity','detection_range',{min:1,max:5,unit:'',updates});
+  if(light||motion)panel.append(sensors);
   for(const [label,suffix] of ambientSettings){
     const id=displaySetting(suffix,'select');
     if(id!=='select.'+alarmSource+'_'+suffix)continue;
@@ -3170,7 +3462,7 @@ function openAmbientSettings(){
     updates.set(id,paint);paint();
     section.append(choices,status);panel.append(section);
   }
-  if(!updates.size)panel.append(E('p','','Ambient settings are available on a compatible LANovo display.'));
+  if(!updates.size)panel.append(E('p','','Native sleep and wake settings appear on compatible LANovo displays.'));
   openSheet('Photo Frame & Ambient Display',panel,()=>{refreshAmbientSetting=undefined});
   refreshAmbientSetting=id=>updates.get(id)?.();
 }
@@ -3286,25 +3578,31 @@ function musicAssistantUrl(value){
 }
 function openMusicAssistant(){
   const panel=E('div','settings-app'),section=settingSection('Music Assistant web interface');
-  const launch=E('a','ob','Open Music Assistant'),form=E('form'),label=E('label','','Web interface address');
+  const launch=E('button','ob','Open Music Assistant'),external=E('a','ob','Open in browser');
+  const form=E('form','calendar-add-form'),label=E('label','','Web interface address');
   const address=E('input'),saveButton=E('button','ob','Save address'),status=E('p');
   address.type='url';address.required=true;address.value=cfg.musicAssistantUrl||defaultMusicAssistantUrl;
   address.placeholder='https://music.example.com';
-  launch.target='_blank';launch.rel='noopener noreferrer';
+  launch.type='button';external.target='_blank';external.rel='noopener noreferrer';
   status.setAttribute('role','status');
   const updateLink=()=>{
     const url=musicAssistantUrl(cfg.musicAssistantUrl)||defaultMusicAssistantUrl;
-    launch.hidden=!url;
-    if(url)launch.href=url;else launch.removeAttribute('href');
+    const embedded=embeddedAppUrl(url);
+    launch.hidden=!embedded;
+    launch.onclick=()=>openEmbeddedApp('Music Assistant',embedded);
+    external.hidden=!url||Boolean(embedded)||window.top!==window;
+    if(url)external.href=url;else external.removeAttribute('href');
+    status.textContent=url&&!embedded?'Use Music Assistant’s direct web address on a separate origin for in-display playback.':'';
   };
   form.onsubmit=event=>{
     event.preventDefault();
     const url=musicAssistantUrl(address.value.trim());
     if(!url){status.textContent='Enter the web interface address without sign-in credentials.';return}
-    cfg.musicAssistantUrl=url;save();updateLink();status.textContent='Address saved.';
+    cfg.musicAssistantUrl=url;save();updateLink();
+    if(!status.textContent)status.textContent='Address saved.';
   };
   label.append(address);form.append(label,saveButton,status);
-  section.append(launch,form);panel.append(section);updateLink();
+  section.append(launch,external,form);panel.append(section);updateLink();
   openSheet('Music Assistant',panel);
 }
 function isNewsRequest(text){
