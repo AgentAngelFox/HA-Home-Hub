@@ -508,6 +508,7 @@ input[type=range]{width:100%;height:2rem;accent-color:#f9ab00}
 .settings-app section{background:var(--card);border-radius:1.2rem;padding:1rem;display:grid;gap:.6rem}
 .settings-app input[type=range]{width:min(100%,22rem);accent-color:var(--bl)}
 .settings-app label{display:grid;gap:.45rem}
+.news-sources button[aria-pressed=true]{background:var(--tint);color:var(--tx)}
 .security-health ul{display:grid;gap:.3rem;padding:0;list-style:none}
 .security-health li{display:flex;justify-content:space-between;align-items:baseline;gap:.6rem;border-top:1px solid var(--tint);padding:.35rem 0}
 .security-health li strong{font-weight:500}
@@ -2863,6 +2864,11 @@ function assist(){
     thinking=true;mic.disabled=true;
     status.textContent='Thinking…';bub(t,1);inp.value='';
     try{
+      if(isNewsRequest(t)){
+        if(accepted)await playCue('accepted');
+        if(!closed)openNews(true);
+        return;
+      }
       const [r]=await Promise.all([
         (()=>{const reminder=browserReminder(t);return reminder?{response:{speech:{plain:{speech:reminder}}},conversation_id:cid}:
           send({type:'conversation/process',text:t,language:'en',conversation_id:cid})})(),
@@ -3220,7 +3226,7 @@ function appTiles(full){
   grid.setAttribute('role','group');grid.setAttribute('aria-label','Apps');
   const apps=[['clock','Alarm',openAlarms],['hourglass','Timer',openTimer],['star','Settings',openSettingsMenu],
     ['security','Security',openSecurity],['calendar','Calendar',openCalendar],['weather','Weather',openWx]];
-  if(full)apps.push(['mic','Intercom',()=>intercom()],['music','Music Assistant',openMusicAssistant],['clock','Reminders',openReminders]);
+  if(full)apps.push(['mic','Intercom',()=>intercom()],['music','Music Assistant',openMusicAssistant],['clock','Reminders',openReminders],['calendar','News',()=>openNews()]);
   if(full)for(const name of ['Navidrome','Jellyfin']){
     const url=webAppUrl(name);
     if(url)apps.push([name==='Navidrome'?'music':'tv',name,()=>openEmbeddedApp(name,url)]);
@@ -3274,6 +3280,93 @@ function openMusicAssistant(){
   label.append(address);form.append(label,saveButton,status);
   section.append(launch,form);panel.append(section);updateLink();
   openSheet('Music Assistant',panel);
+}
+function isNewsRequest(text){
+  return /^(?:(?:play|start|listen to) (?:my |the )?news(?: brief(?:ing)?| feed| playlist)?|what(?:'s| is) the news)[.!?]?$/i.test(text.trim());
+}
+function openNews(autoplay=false){
+  const panel=E('div','settings-app'),player=settingSection('News briefing'),sources=settingSection('Sources');
+  const status=E('p'),controls=E('div','qs'),choices=E('div','qs news-sources'),stories=E('div','settings-app');
+  const play=E('button','ob','Play briefing'),next=E('button','ob','Next');
+  const rate=E('button','ob','Speed 1×'),audio=E('audio');
+  const request=new AbortController();
+  let feeds=[],queue=[],position=-1,loading=false;
+  const disabled=new Set(Array.isArray(cfg.disabledNewsSources)?cfg.disabledNewsSources:[]);
+  status.setAttribute('role','status');audio.preload='none';
+  play.disabled=next.disabled=true;
+  const start=async(index)=>{
+    const entry=queue[index];
+    if(!entry){
+      position=-1;audio.pause();audio.removeAttribute('src');audio.load();play.textContent='Play briefing';
+      status.textContent='Briefing finished.';next.disabled=true;return;
+    }
+    position=index;audio.src=entry.audio;next.disabled=index>=queue.length-1;
+    status.textContent=entry.title;
+    try{await audio.play()}
+    catch{if(!request.signal.aborted&&audio.paused)status.textContent='Tap Play to listen to '+entry.title+'.'}
+  };
+  play.onclick=()=>{
+    if(!audio.paused){audio.pause();return}
+    if(position<0){void start(0);return}
+    audio.play().catch(()=>{status.textContent='This briefing could not play.'});
+  };
+  audio.onplay=()=>{play.textContent='Pause'};
+  audio.onpause=()=>{play.textContent=position<0?'Play briefing':'Play'};
+  audio.onended=next.onclick=()=>{void start(position+1)};
+  audio.onerror=()=>{if(!request.signal.aborted)status.textContent='This briefing is unavailable. Try the next source.'};
+  rate.onclick=()=>{
+    audio.playbackRate=audio.playbackRate===1?1.25:audio.playbackRate===1.25?1.5:audio.playbackRate===1.5?2:1;
+    audio.defaultPlaybackRate=audio.playbackRate;
+    rate.textContent='Speed '+audio.playbackRate+'×';
+  };
+  const render=()=>{
+    const playing=queue[position]?.audio;
+    queue=[];choices.replaceChildren();stories.replaceChildren();
+    for(const source of feeds){
+      const enabled=!disabled.has(source.id),button=E('button','ob');
+      button.type='button';button.textContent=source.name;
+      button.setAttribute('aria-pressed',String(enabled));
+      button.onclick=()=>{
+        if(enabled)disabled.add(source.id);else disabled.delete(source.id);
+        cfg.disabledNewsSources=[...disabled];save();render();
+      };
+      choices.append(button);
+      if(!enabled)continue;
+      const section=settingSection(source.name);
+      if(!source.entries.length)section.append(E('small','','Currently unavailable.'));
+      for(const entry of source.entries){
+        const title=E('p');title.textContent=entry.title;section.append(title);
+        if(entry.audio)queue.push(entry);
+      }
+      stories.append(section);
+    }
+    position=playing?queue.findIndex(entry=>entry.audio===playing):-1;
+    if(playing&&position<0){audio.pause();audio.removeAttribute('src');audio.load()}
+    play.disabled=!queue.length;next.disabled=position<0||position>=queue.length-1;
+    if(position<0){play.textContent='Play briefing';status.textContent=queue.length?'Choose Play to start.':'No audio briefings available.'}
+  };
+  const refresh=async()=>{
+    if(loading)return;
+    loading=true;
+    try{
+      const response=await fetch('/api/news',{signal:request.signal});
+      if(!response.ok)throw new Error('News unavailable');
+      const result=await response.json();
+      if(request.signal.aborted)return;
+      feeds=result;render();
+      if(autoplay&&queue.length){autoplay=false;void start(0)}
+    }catch{
+      if(!request.signal.aborted&&!feeds.length)status.textContent='News is unavailable. Try again shortly.';
+    }finally{loading=false}
+  };
+  controls.append(play,next,rate);player.append(status,controls,audio);
+  sources.append(choices);panel.append(player,sources,stories);
+  status.textContent='Loading news…';
+  const timer=setInterval(refresh,300000);
+  openSheet('News',panel,()=>{
+    request.abort();clearInterval(timer);audio.pause();audio.removeAttribute('src');audio.load();
+  });
+  void refresh();
 }
 function embeddedAppUrl(value){
   const valid=musicAssistantUrl(value);

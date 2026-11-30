@@ -8,6 +8,8 @@ import ssl
 import time
 from datetime import datetime, timedelta
 from pathlib import Path
+from urllib.parse import urlsplit
+from xml.etree import ElementTree
 
 from aiohttp import ClientError, ClientSession, ClientTimeout, WSMsgType, web
 
@@ -635,8 +637,69 @@ async def socket(request):
 async def health(request):
     return web.Response(text="ok")
 
+NEWS_FEEDS = (
+    ("bbc-headlines", "BBC News", "https://feeds.bbci.co.uk/news/rss.xml", False),
+    ("bbc-audio", "BBC Global News Podcast", "https://podcasts.files.bbci.co.uk/p02nq0gn.rss", True),
+    ("npr-audio", "NPR News Now", "https://feeds.npr.org/500005/podcast.xml", True),
+)
+NEWS_LIMIT = 2_500_000
+news_lock = asyncio.Lock()
+news_cache = {}
+
+def parse_news_feed(payload, audio):
+    xml = payload.decode("utf-8-sig")
+    if "<!DOCTYPE" in xml.upper():
+        return []
+    entries = []
+    for item in ElementTree.fromstring(xml).iterfind("./channel/item"):
+        title = " ".join(item.findtext("title", "").split())[:240]
+        if not title:
+            continue
+        entry = {"title": title}
+        if audio:
+            enclosure = item.find("enclosure")
+            if enclosure is None or not enclosure.get("type", "").startswith("audio/"):
+                continue
+            url = enclosure.get("url", "")
+            # The BBC RSS feed advertises a legacy HTTP redirect with a TLS equivalent.
+            if url.startswith("http://open.live.bbc.co.uk/mediaselector/6/redir/"):
+                url = "https://" + url[7:].replace("/proto/http/", "/proto/https/", 1)
+            parts = urlsplit(url)
+            if parts.scheme != "https" or not parts.hostname or parts.username or parts.password:
+                continue
+            entry["audio"] = url
+        entries.append(entry)
+        if len(entries) >= (1 if audio else 8):
+            break
+    return entries
+
+async def read_news_feed(session, feed):
+    key, name, url, audio = feed
+    expires, cached = news_cache.get(key, (0, []))
+    if expires > time.monotonic():
+        return {"id": key, "name": name, "entries": cached}
+    try:
+        async with session.get(url) as response:
+            response.raise_for_status()
+            payload = bytearray()
+            async for chunk in response.content.iter_chunked(32768):
+                payload.extend(chunk)
+                if len(payload) > NEWS_LIMIT:
+                    raise ValueError("News feed exceeds size limit")
+        entries = parse_news_feed(payload, audio)
+    except (ClientError, asyncio.TimeoutError, ValueError, ElementTree.ParseError):
+        entries = []
+    news_cache[key] = (time.monotonic() + (300 if entries else 45), entries or cached)
+    return {"id": key, "name": name, "entries": entries or cached}
+
+async def news(request):
+    async with news_lock:
+        async with ClientSession(timeout=ClientTimeout(total=8)) as session:
+            feeds = await asyncio.gather(*(read_news_feed(session, feed) for feed in NEWS_FEEDS))
+    return web.json_response(feeds)
+
 app = web.Application()
-app.add_routes([web.get("/", index), web.get("/api/websocket", socket), web.get("/health", health),
+app.add_routes([web.get("/", index), web.get("/api/websocket", socket), web.get("/health", health), web.get("/api/news", news),
                 web.post("/api/weather-audio", forecast_audio), web.get("/api/calendar", calendar_events),
                 web.get("/api/sleep-sounds", sleep_sounds), web.post("/api/sleep-sounds", sleep_sounds)])
 if __name__ == "__main__":
