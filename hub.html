@@ -335,6 +335,9 @@ hr{border:0;border-top:1px solid rgba(255,255,255,.35);margin:.8rem 0}
 .calendar-status{display:block;margin:.6rem 0}
 #sb{flex:1;overflow-y:auto;padding:0 1.6rem 1.6rem;min-height:0}
 #sheet.media-sheet #sh{display:none}
+#sheet.web-app-sheet #sb{display:flex;flex-direction:column;gap:.6rem;padding:0 .8rem .8rem;overflow:hidden}
+.web-app-frame{width:100%;flex:1;min-height:0;border:0;background:var(--card)}
+.web-app-back{align-self:start;min-height:44px}
 .media-device-header{display:flex;align-items:center;justify-content:space-between;gap:.8rem;padding:1rem 0}
 .media-device-header h2{margin:0;font-size:1.4rem}
 .media-device-header input{min-width:0;width:min(45%,18rem);padding:.55rem .8rem;border:1px solid var(--tint);border-radius:.65rem;background:var(--card)}
@@ -753,6 +756,7 @@ function swipe(el,h){let x,y,t;
 /* ---------- setup + connection ---------- */
 const connectionStatus=$('#connection-status');
 let cameraEntities=[],activeCamera,defaultMusicAssistantUrl='';
+let defaultWebApps={};
 window.addEventListener?.('pagehide',()=>activeCamera?.disconnect());
 connect();
 
@@ -770,6 +774,7 @@ function connect(){
   ws.onmessage=e=>{const m=JSON.parse(e.data);
     if(m.type==='auth_ok'){cfg.url=m.ha_url;fullCalendars=m.calendar_entities||[];cameraEntities=m.camera_entities||[];
       defaultMusicAssistantUrl=musicAssistantUrl(m.music_assistant_url);
+      defaultWebApps={Navidrome:m.navidrome_url,Jellyfin:m.jellyfin_url};
       securityControls=m.security_controls===true;securityEntity=m.security_entity;init(ws)}
     else if(m.type==='result'&&pend[m.id]){pend[m.id](m);delete pend[m.id]}
     else if(m.type==='event'){
@@ -1104,7 +1109,11 @@ function browserReminder(text){
 }
 if(reminders.some(item=>item.announced))paintReminderNotice();
 setInterval(checkReminders,1000);
-document.addEventListener('visibilitychange',()=>{if(!document.hidden)checkReminders()});
+function checkResumedReminders(){
+  if(!document.hidden)checkReminders();
+}
+document.addEventListener('visibilitychange',checkResumedReminders);
+window.addEventListener?.('pageshow',checkResumedReminders);
 const writableCalendars=()=>ids(['calendar']).filter(id=>(S[id].attributes.supported_features&1)&&
   (!fullCalendars.length||fullCalendars.includes(id)));
 function openCalendarAdd(back){
@@ -3195,7 +3204,7 @@ function openSettingsMenu(back){
   const grid=E('div','apps-grid');
   for(const [icon,label,open] of [['tv','Display',openDisplaySettings],['clock','Photo Frame & Ambient Display',openAmbientSettings],['music','Sound',openSoundSettings],
     ['star','Network',openNetworkSettings],['bed','Rooms',openRoomSettings],['star','Weather',openWeatherSettings],
-    ['light','Edit entities',editEntities]]){
+    ['light','Edit entities',editEntities],['tv','Web apps',openWebAppSettings]]){
     const button=E('button','app-tile');button.innerHTML=ic(icon);button.append(E('strong','',label));
     button.onclick=()=>{
       const returnToMenu=()=>openSettingsMenu(back);
@@ -3212,6 +3221,10 @@ function appTiles(full){
   const apps=[['clock','Alarm',openAlarms],['hourglass','Timer',openTimer],['star','Settings',openSettingsMenu],
     ['security','Security',openSecurity],['calendar','Calendar',openCalendar],['weather','Weather',openWx]];
   if(full)apps.push(['mic','Intercom',()=>intercom()],['music','Music Assistant',openMusicAssistant],['clock','Reminders',openReminders]);
+  if(full)for(const name of ['Navidrome','Jellyfin']){
+    const url=webAppUrl(name);
+    if(url)apps.push([name==='Navidrome'?'music':'tv',name,()=>openEmbeddedApp(name,url)]);
+  }
   for(const [icon,label,open] of apps){
     const button=E('button','app-tile');button.innerHTML=ic(icon);button.append(E('strong','',label));
     button.onclick=()=>{
@@ -3262,9 +3275,64 @@ function openMusicAssistant(){
   section.append(launch,form);panel.append(section);updateLink();
   openSheet('Music Assistant',panel);
 }
+function embeddedAppUrl(value){
+  const valid=musicAssistantUrl(value);
+  if(!valid)return '';
+  const url=new URL(valid);
+  if(url.origin===location.origin||Array.from(location.ancestorOrigins||[]).includes(url.origin)||
+     location.protocol==='https:'&&url.protocol!=='https:')return '';
+  return url.href;
+}
+function webAppUrl(name){
+  return embeddedAppUrl(cfg.webAppAddresses?.[name]??defaultWebApps[name]);
+}
+function openWebAppSettings(){
+  const panel=E('div','settings-app');
+  for(const name of ['Navidrome','Jellyfin']){
+    const section=settingSection(name,'Use the full address of a server that allows embedding.');
+    const form=E('form','calendar-add-form'),label=E('label','','Server address');
+    const input=E('input'),actions=E('div','qs'),status=E('small');
+    const saveAddress=E('button','ob','Save address'),disable=E('button','ob','Hide app');
+    const reset=E('button','ob','Use server default');
+    input.type='url';input.required=true;input.value=webAppUrl(name);
+    input.placeholder='https://media.example.com/';
+    status.setAttribute('role','status');disable.type=reset.type='button';
+    const addresses=()=>cfg.webAppAddresses??={};
+    form.onsubmit=event=>{
+      event.preventDefault();
+      const url=embeddedAppUrl(input.value.trim());
+      if(!url){status.textContent='Enter a separate app address without credentials. Use HTTPS if the Hub uses HTTPS.';return}
+      addresses()[name]=url;input.value=url;save();status.textContent='Saved for this display.';
+    };
+    disable.onclick=()=>{addresses()[name]='';input.value='';save();status.textContent='App hidden.'};
+    reset.onclick=()=>{
+      delete addresses()[name];input.value=webAppUrl(name);save();
+      status.textContent=input.value?'Using the server default.':'No server default configured.';
+    };
+    label.append(input);actions.append(saveAddress,disable,reset);form.append(label,actions,status);
+    section.append(form);panel.append(section);
+  }
+  openSettingsApp('Web apps',panel);
+}
+function openEmbeddedApp(name,url){
+  const sheet=$('#sheet'),frame=E('iframe','web-app-frame');
+  const back=E('button','ob web-app-back','Back to Hub');
+  back.type='button';back.onclick=closeSheet;
+  frame.title=name;
+  frame.setAttribute('sandbox','allow-scripts allow-forms allow-same-origin');
+  frame.allow='autoplay; fullscreen';
+  frame.referrerPolicy='no-referrer';
+  frame.src=url;
+  const content=document.createDocumentFragment();
+  content.append(back,frame);
+  openSheet(name,content,()=>{frame.remove();sheet.classList.remove('web-app-sheet')});
+  sheet.classList.add('web-app-sheet');
+  back.focus({preventScroll:true});
+}
 function openAllApps(){
   closeDrw();
   const surface=$('#all-apps');
+  surface.querySelector('.apps-grid').replaceWith(appTiles(true));
   surface.classList.remove('dismiss-x');surface.classList.add('entering','open');
   surface.inert=false;surface.querySelector('.app-tile').focus({preventScroll:true});
 }

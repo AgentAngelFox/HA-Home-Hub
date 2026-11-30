@@ -5,3 +5,5 @@ This branch is intended for a separate Arcane preview project. Point Git Sync at
 Set `HA_URL`, `HA_ACCESS_TOKEN`, and `HUB_LAN_NETWORKS` in Arcane. Keep credentials out of Git. The preview defaults to port 8021. Set `HUB_PORT` or `HUB_BIND_ADDRESS` if needed for a separate LAN deployment.
 
 Optional environment settings include `HUB_CAMERA_ENTITIES`, `HUB_CALENDAR_ENTITIES`, and `HUB_MUSIC_ASSISTANT_URL`. Keep the service on the LAN.
+
+Set addresses on the display under **Settings → Web apps**. A display can save its own address, hide an app, or use the server default. Set shared defaults with `HUB_NAVIDROME_URL` and `HUB_JELLYFIN_URL`. Use a separate origin that permits embedding by the Hub and any Home Assistant page containing it. Use HTTPS for the app when the Hub uses HTTPS. The built-in Back to Hub button closes the embedded player.

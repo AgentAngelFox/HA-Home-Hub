@@ -475,6 +475,8 @@ async def socket(request):
                 "security_entity": SECURITY_ENTITY,
                 "camera_entities": sorted(CAMERA_ENTITIES),
                 "music_assistant_url": os.environ.get("HUB_MUSIC_ASSISTANT_URL", ""),
+                "navidrome_url": os.environ.get("HUB_NAVIDROME_URL", ""),
+                "jellyfin_url": os.environ.get("HUB_JELLYFIN_URL", ""),
             })
             alarm_subscriptions = {}
             camera_sessions = {}
