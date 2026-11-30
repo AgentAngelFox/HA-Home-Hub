@@ -6,6 +6,7 @@ services:
     environment:
       HUB_NAVIDROME_URL: "${HUB_NAVIDROME_URL:-}"
       HUB_JELLYFIN_URL: "${HUB_JELLYFIN_URL:-}"
+      HUB_NEWS_FEEDS: "${HUB_NEWS_FEEDS:-}"
       HA_URL: "${HA_URL:?Configure the Home Assistant URL}"
       HA_ACCESS_TOKEN: "${HA_ACCESS_TOKEN:?Configure the Home Assistant credential}"
       HUB_LAN_NETWORKS: "${HUB_LAN_NETWORKS:?Configure the allowed LAN subnet}"

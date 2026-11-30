@@ -1,4 +1,5 @@
 import asyncio
+import hashlib
 import hmac
 import ipaddress
 import json
@@ -637,11 +638,39 @@ async def socket(request):
 async def health(request):
     return web.Response(text="ok")
 
-NEWS_FEEDS = (
+DEFAULT_NEWS_FEEDS = (
     ("bbc-headlines", "BBC News", "https://feeds.bbci.co.uk/news/rss.xml", False),
     ("bbc-audio", "BBC Global News Podcast", "https://podcasts.files.bbci.co.uk/p02nq0gn.rss", True),
     ("npr-audio", "NPR News Now", "https://feeds.npr.org/500005/podcast.xml", True),
 )
+
+def configured_news_feeds(raw):
+    if not raw:
+        return DEFAULT_NEWS_FEEDS
+    try:
+        values = json.loads(raw)
+    except ValueError:
+        return ()
+    if not isinstance(values, list):
+        return ()
+    feeds = {}
+    for value in values[:8]:
+        if not isinstance(value, dict):
+            continue
+        name, url, audio = (value.get(key) for key in ("name", "url", "audio"))
+        if not isinstance(name, str) or not name.strip() or not isinstance(url, str) or type(audio) is not bool:
+            continue
+        try:
+            parts = urlsplit(url)
+        except ValueError:
+            continue
+        if parts.scheme != "https" or not parts.hostname or parts.username or parts.password or parts.fragment:
+            continue
+        key = hashlib.sha256(url.encode()).hexdigest()[:16]
+        feeds.setdefault(key, (key, name.strip()[:80], url, audio))
+    return tuple(feeds.values())
+
+NEWS_FEEDS = configured_news_feeds(os.environ.get("HUB_NEWS_FEEDS", ""))
 NEWS_LIMIT = 2_500_000
 news_lock = asyncio.Lock()
 news_cache = {}

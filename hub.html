@@ -509,6 +509,9 @@ input[type=range]{width:100%;height:2rem;accent-color:#f9ab00}
 .settings-app input[type=range]{width:min(100%,22rem);accent-color:var(--bl)}
 .settings-app label{display:grid;gap:.45rem}
 .news-sources button[aria-pressed=true]{background:var(--tint);color:var(--tx)}
+.news-sources{display:grid;gap:.5rem}
+.news-source-row{display:grid;grid-template-columns:minmax(0,1fr) auto auto;gap:.4rem}
+.news-source-row button{min-height:44px;white-space:normal;overflow-wrap:anywhere}
 .security-health ul{display:grid;gap:.3rem;padding:0;list-style:none}
 .security-health li{display:flex;justify-content:space-between;align-items:baseline;gap:.6rem;border-top:1px solid var(--tint);padding:.35rem 0}
 .security-health li strong{font-weight:500}
@@ -3284,9 +3287,13 @@ function openMusicAssistant(){
 function isNewsRequest(text){
   return /^(?:(?:play|start|listen to) (?:my |the )?news(?: brief(?:ing)?| feed| playlist)?|what(?:'s| is) the news)[.!?]?$/i.test(text.trim());
 }
+function rankedNewsSources(feeds,order){
+  const ranks=new Map((Array.isArray(order)?order:[]).map((id,index)=>[id,index]));
+  return [...feeds].sort((a,b)=>(ranks.get(a.id)??ranks.size)-(ranks.get(b.id)??ranks.size));
+}
 function openNews(autoplay=false){
   const panel=E('div','settings-app'),player=settingSection('News briefing'),sources=settingSection('Sources');
-  const status=E('p'),controls=E('div','qs'),choices=E('div','qs news-sources'),stories=E('div','settings-app');
+  const status=E('p'),controls=E('div','qs'),choices=E('div','news-sources'),stories=E('div','settings-app');
   const play=E('button','ob','Play briefing'),next=E('button','ob','Next');
   const rate=E('button','ob','Speed 1×'),audio=E('audio');
   const request=new AbortController();
@@ -3322,16 +3329,31 @@ function openNews(autoplay=false){
   const render=()=>{
     const playing=queue[position]?.audio;
     queue=[];choices.replaceChildren();stories.replaceChildren();
-    for(const source of feeds){
-      const enabled=!disabled.has(source.id),button=E('button','ob');
+    const ordered=rankedNewsSources(feeds,cfg.newsSourceOrder);
+    if(!ordered.length)choices.append(E('p','','No news sources configured.'));
+    ordered.forEach((source,index)=>{
+      const enabled=!disabled.has(source.id),button=E('button','ob'),row=E('div','news-source-row');
       button.type='button';button.textContent=source.name;
       button.setAttribute('aria-pressed',String(enabled));
       button.onclick=()=>{
         if(enabled)disabled.add(source.id);else disabled.delete(source.id);
         cfg.disabledNewsSources=[...disabled];save();render();
       };
-      choices.append(button);
-      if(!enabled)continue;
+      row.append(button);
+      for(const [direction,label,icon] of [[-1,'earlier','↑'],[1,'later','↓']]){
+        const move=E('button','ob',icon),target=index+direction;
+        move.type='button';move.disabled=target<0||target>=ordered.length;
+        move.setAttribute('aria-label','Move '+source.name+' '+label);
+        move.onclick=()=>{
+          const order=ordered.map(feed=>feed.id);
+          [order[index],order[target]]=[order[target],order[index]];
+          cfg.newsSourceOrder=order;save();render();
+          choices.children[target]?.firstElementChild?.focus({preventScroll:true});
+        };
+        row.append(move);
+      }
+      choices.append(row);
+      if(!enabled)return;
       const section=settingSection(source.name);
       if(!source.entries.length)section.append(E('small','','Currently unavailable.'));
       for(const entry of source.entries){
@@ -3339,7 +3361,7 @@ function openNews(autoplay=false){
         if(entry.audio)queue.push(entry);
       }
       stories.append(section);
-    }
+    });
     position=playing?queue.findIndex(entry=>entry.audio===playing):-1;
     if(playing&&position<0){audio.pause();audio.removeAttribute('src');audio.load()}
     play.disabled=!queue.length;next.disabled=position<0||position>=queue.length-1;

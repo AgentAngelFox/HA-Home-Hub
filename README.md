@@ -7,3 +7,5 @@ Set `HA_URL`, `HA_ACCESS_TOKEN`, and `HUB_LAN_NETWORKS` in Arcane. Keep credenti
 Optional environment settings include `HUB_CAMERA_ENTITIES`, `HUB_CALENDAR_ENTITIES`, and `HUB_MUSIC_ASSISTANT_URL`. Keep the service on the LAN.
 
 Set addresses on the display under **Settings → Web apps**. A display can save its own address, hide an app, or use the server default. Set shared defaults with `HUB_NAVIDROME_URL` and `HUB_JELLYFIN_URL`. Use a separate origin that permits embedding by the Hub and any Home Assistant page containing it. Use HTTPS for the app when the Hub uses HTTPS. Tap the hidden left-edge control or swipe it to the right to close the full-screen player.
+
+Set `HUB_NEWS_FEEDS` to a JSON array to replace the built-in News sources. Each item needs a `name`, an HTTPS RSS `url`, and `audio` set to `true` for a podcast or `false` for headlines. Use public feeds you trust because the Hub server fetches them. Each display can toggle and reorder the configured sources under **News → Sources**.
