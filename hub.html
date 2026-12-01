@@ -512,6 +512,10 @@ input[type=range]{width:100%;height:2rem;accent-color:#f9ab00}
 .news-sources{display:grid;gap:.5rem}
 .news-source-row{display:grid;grid-template-columns:minmax(0,1fr) auto auto;gap:.4rem}
 .news-source-row button{min-height:44px;white-space:normal;overflow-wrap:anywhere}
+.url-keyboard{display:grid;gap:.25rem;width:100%}
+.url-keyboard[hidden],.settings-app .news-sources-panel[hidden]{display:none}
+.url-keyboard-row{display:flex;gap:.25rem}
+.url-keyboard-row button{flex:1;min-height:38px;min-width:0;padding:.24rem .1rem;text-align:center;border-radius:.45rem;background:var(--tint);color:var(--tx)}
 .security-health ul{display:grid;gap:.3rem;padding:0;list-style:none}
 .security-health li{display:flex;justify-content:space-between;align-items:baseline;gap:.6rem;border-top:1px solid var(--tint);padding:.35rem 0}
 .security-health li strong{font-weight:500}
@@ -3632,7 +3636,7 @@ function openMusicAssistant(){
   const launch=E('button','ob','Open Music Assistant'),external=E('a','ob','Open in browser');
   const form=E('form','calendar-add-form'),label=E('label','','Web interface address');
   const address=E('input'),saveButton=E('button','ob','Save address'),status=E('p');
-  address.type='url';address.required=true;address.value=cfg.musicAssistantUrl||defaultMusicAssistantUrl;
+  address.required=true;address.value=cfg.musicAssistantUrl||defaultMusicAssistantUrl;
   address.placeholder='https://music.example.com';
   launch.type='button';external.target='_blank';external.rel='noopener noreferrer';
   status.setAttribute('role','status');
@@ -3652,7 +3656,7 @@ function openMusicAssistant(){
     cfg.musicAssistantUrl=url;save();updateLink();
     if(!status.textContent)status.textContent='Address saved.';
   };
-  label.append(address);form.append(label,saveButton,status);
+  label.append(address);form.append(label,addressKeyboard(address),saveButton,status);
   section.append(launch,external,form);panel.append(section);updateLink();
   openSheet('Music Assistant',panel);
 }
@@ -3663,20 +3667,32 @@ function rankedNewsSources(feeds,order){
   const ranks=new Map((Array.isArray(order)?order:[]).map((id,index)=>[id,index]));
   return [...feeds].sort((a,b)=>(ranks.get(a.id)??ranks.size)-(ranks.get(b.id)??ranks.size));
 }
+function newsSourceEnabled(id,preferences){
+  const choice=preferences.newsSourceChoices?.[id];
+  if(typeof choice==='boolean')return choice;
+  if(Array.isArray(preferences.disabledNewsSources)&&preferences.disabledNewsSources.includes(id))return false;
+  return !['bbc-audio','bbc-headlines','npr-audio'].includes(id);
+}
 function openNews(autoplay=false){
   const panel=E('div','settings-app'),player=settingSection('News briefing'),sources=settingSection('Sources');
   const status=E('p'),controls=E('div','qs'),choices=E('div','news-sources'),stories=E('div','settings-app');
-  const play=E('button','ob','Play briefing'),next=E('button','ob','Next');
+  const play=E('button','ob','Play news'),next=E('button','ob','Next'),manage=E('button','ob','Manage sources');
   const rate=E('button','ob','Speed 1×'),audio=E('audio');
   const request=new AbortController();
   let feeds=[],queue=[],position=-1,loading=false;
-  const disabled=new Set(Array.isArray(cfg.disabledNewsSources)?cfg.disabledNewsSources:[]);
   status.setAttribute('role','status');audio.preload='none';
+  sources.classList.add('news-sources-panel');sources.hidden=true;manage.type='button';
+  manage.setAttribute('aria-expanded','false');
+  manage.onclick=()=>{
+    sources.hidden=!sources.hidden;
+    manage.setAttribute('aria-expanded',String(!sources.hidden));
+    if(!sources.hidden)sources.scrollIntoView({block:'nearest'});
+  };
   play.disabled=next.disabled=true;
   const start=async(index)=>{
     const entry=queue[index];
     if(!entry){
-      position=-1;audio.pause();audio.removeAttribute('src');audio.load();play.textContent='Play briefing';
+      position=-1;audio.pause();audio.removeAttribute('src');audio.load();play.textContent='Play news';
       status.textContent='Briefing finished.';next.disabled=true;return;
     }
     position=index;audio.src=entry.audio;next.disabled=index>=queue.length-1;
@@ -3690,7 +3706,7 @@ function openNews(autoplay=false){
     audio.play().catch(()=>{status.textContent='This briefing could not play.'});
   };
   audio.onplay=()=>{play.textContent='Pause'};
-  audio.onpause=()=>{play.textContent=position<0?'Play briefing':'Play'};
+  audio.onpause=()=>{play.textContent=position<0?'Play news':'Resume'};
   audio.onended=next.onclick=()=>{void start(position+1)};
   audio.onerror=()=>{if(!request.signal.aborted)status.textContent='This briefing is unavailable. Try the next source.'};
   rate.onclick=()=>{
@@ -3704,12 +3720,12 @@ function openNews(autoplay=false){
     const ordered=rankedNewsSources(feeds,cfg.newsSourceOrder);
     if(!ordered.length)choices.append(E('p','','No news sources configured.'));
     ordered.forEach((source,index)=>{
-      const enabled=!disabled.has(source.id),button=E('button','ob'),row=E('div','news-source-row');
+      const enabled=newsSourceEnabled(source.id,cfg),button=E('button','ob'),row=E('div','news-source-row');
       button.type='button';button.textContent=source.name;
       button.setAttribute('aria-pressed',String(enabled));
       button.onclick=()=>{
-        if(enabled)disabled.add(source.id);else disabled.delete(source.id);
-        cfg.disabledNewsSources=[...disabled];save();render();
+        cfg.newsSourceChoices={...cfg.newsSourceChoices,[source.id]:!enabled};save();render();
+        choices.children[index]?.firstElementChild?.focus({preventScroll:true});
       };
       row.append(button);
       for(const [direction,label,icon] of [[-1,'earlier','↑'],[1,'later','↓']]){
@@ -3730,14 +3746,14 @@ function openNews(autoplay=false){
       if(!source.entries.length)section.append(E('small','','Currently unavailable.'));
       for(const entry of source.entries){
         const title=E('p');title.textContent=entry.title;section.append(title);
-        if(entry.audio)queue.push(entry);
+        if(entry.audio)queue.push({...entry,source:source.name});
       }
       stories.append(section);
     });
     position=playing?queue.findIndex(entry=>entry.audio===playing):-1;
     if(playing&&position<0){audio.pause();audio.removeAttribute('src');audio.load()}
     play.disabled=!queue.length;next.disabled=position<0||position>=queue.length-1;
-    if(position<0){play.textContent='Play briefing';status.textContent=queue.length?'Choose Play to start.':'No audio briefings available.'}
+    if(position<0){play.textContent='Play news';status.textContent=queue.length?'Latest from '+queue.map(item=>item.source).join(' · '):'No audio briefings available.'}
   };
   const refresh=async()=>{
     if(loading)return;
@@ -3753,7 +3769,7 @@ function openNews(autoplay=false){
       if(!request.signal.aborted&&!feeds.length)status.textContent='News is unavailable. Try again shortly.';
     }finally{loading=false}
   };
-  controls.append(play,next,rate);player.append(status,controls,audio);
+  controls.append(play,next,rate,manage);player.append(status,controls,audio);
   sources.append(choices);panel.append(player,sources,stories);
   status.textContent='Loading news…';
   const timer=setInterval(refresh,300000);
@@ -3770,6 +3786,50 @@ function embeddedAppUrl(value){
      location.protocol==='https:'&&url.protocol!=='https:')return '';
   return url.href;
 }
+function addressKeyboard(input){
+  input.type='text';input.inputMode='url';input.autocomplete='off';input.spellcheck=false;
+  const group=E('div'),toggle=E('button','ob','Keyboard'),keyboard=E('div','url-keyboard');
+  let upper=false,symbols=false;
+  const embedded=window.parent&&window.parent!==window;
+  if(embedded)input.inputMode='none';
+  toggle.type='button';keyboard.hidden=true;
+  keyboard.setAttribute('role','group');keyboard.setAttribute('aria-label','Address keyboard');
+  toggle.setAttribute('aria-expanded','false');
+  const show=visible=>{
+    keyboard.hidden=!visible;toggle.setAttribute('aria-expanded',String(visible));
+    if(visible)keyboard.scrollIntoView({block:'nearest'});
+  };
+  const insert=value=>{
+    const {selectionStart:start,selectionEnd:end}=input;
+    const previous=value===''&&start===end?Math.max(0,start-1):start;
+    input.setRangeText(value,previous,end,'end');
+    input.focus({preventScroll:true});
+  };
+  const render=()=>{
+    const rows=symbols?['1234567890','-._~:/?#[]','@!$&()*+,;','=%\\^|<>{}']:
+      ['1234567890','qwertyuiop','asdfghjkl','zxcvbnm.-'];
+    keyboard.replaceChildren();
+    const row=keys=>{
+      const line=E('div','url-keyboard-row');
+      for(const [label,action] of keys){
+        const key=E('button');key.textContent=label;key.type='button';
+        key.onpointerdown=event=>event.preventDefault();
+        key.onclick=action;line.append(key);
+      }
+      keyboard.append(line);
+    };
+    row([['https://',()=>insert('https://')],['http://',()=>insert('http://')],[':',()=>insert(':')],['/',()=>insert('/')]]);
+    for(const characters of rows)row(Array.from(upper?characters.toUpperCase():characters,character=>[character,()=>insert(character)]));
+    row([[upper?'Lowercase':'Uppercase',()=>{upper=!upper;render()}],
+      [symbols?'Letters':'Symbols',()=>{symbols=!symbols;render()}],
+      ['Backspace',()=>insert('')],['Done',()=>{show(false);input.blur();toggle.focus({preventScroll:true})}]]);
+  };
+  render();
+  toggle.onclick=()=>show(keyboard.hidden);
+  input.addEventListener('click',()=>{if(embedded)show(true)});
+  input.addEventListener('keydown',event=>{if(event.key==='Escape')show(false)});
+  group.append(toggle,keyboard);return group;
+}
 function webAppUrl(name){
   return embeddedAppUrl(cfg.webAppAddresses?.[name]??defaultWebApps[name]);
 }
@@ -3781,7 +3841,7 @@ function openWebAppSettings(){
     const input=E('input'),actions=E('div','qs'),status=E('small');
     const saveAddress=E('button','ob','Save address'),disable=E('button','ob','Hide app');
     const reset=E('button','ob','Use server default');
-    input.type='url';input.required=true;input.value=webAppUrl(name);
+    input.required=true;input.value=webAppUrl(name);
     input.placeholder='https://media.example.com/';
     status.setAttribute('role','status');disable.type=reset.type='button';
     const addresses=()=>cfg.webAppAddresses??={};
@@ -3796,7 +3856,7 @@ function openWebAppSettings(){
       delete addresses()[name];input.value=webAppUrl(name);save();
       status.textContent=input.value?'Using the server default.':'No server default configured.';
     };
-    label.append(input);actions.append(saveAddress,disable,reset);form.append(label,actions,status);
+    label.append(input);actions.append(saveAddress,disable,reset);form.append(label,addressKeyboard(input),actions,status);
     section.append(form);panel.append(section);
   }
   openSettingsApp('Web apps',panel);

@@ -805,6 +805,9 @@ async def health(request):
     return web.Response(text="ok")
 
 DEFAULT_NEWS_FEEDS = (
+    ("prx-audio", "The World from PRX", "https://latest-edition.feed.theworld.org/", True),
+    ("pbs-headlines", "PBS News headlines", "https://www.pbs.org/newshour/feeds/rss/headlines", False),
+    ("pbs-audio", "PBS NewsHour segments", "https://www.pbs.org/newshour/feeds/rss/podcasts/segments", True),
     ("bbc-headlines", "BBC News", "https://feeds.bbci.co.uk/news/rss.xml", False),
     ("bbc-audio", "BBC Global News Podcast", "https://podcasts.files.bbci.co.uk/p02nq0gn.rss", True),
     ("npr-audio", "NPR News Now", "https://feeds.npr.org/500005/podcast.xml", True),
